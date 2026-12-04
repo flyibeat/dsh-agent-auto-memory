@@ -1,6 +1,7 @@
 import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { writeSharedMemory, writeSharedMemoryPair } from './memory-store.mjs'
+import { assertMainMemoryWriter } from './memory-scope.mjs'
 
 export const inject = ['tools']
 let queue = Promise.resolve()
@@ -42,7 +43,7 @@ export function applyMemoryTool(ctx, config = {}) {
   const disposers = []
   disposers.push(ctx.tools.register({
     name: config.toolName || 'write_shared_memory',
-    description: 'Create or atomically replace one file in the shared agent memory root. Read it first and pass its SHA-256 revision, or pass the literal string absent to create it. Allowed paths are AGENTS.md and topics/<single-name>.md. Updating an existing target retains exactly its immediately previous version with source metadata.',
+    description: 'Main sessions only; subagents must return findings to their parent and cannot use this tool. Create or atomically replace one file in the shared agent memory root. Read it first and pass its SHA-256 revision, or pass the literal string absent to create it. Allowed paths are AGENTS.md and topics/<single-name>.md. Updating an existing target retains exactly its immediately previous version with source metadata.',
     parameters: {
       ...writeParameters,
       properties: {
@@ -55,13 +56,16 @@ export function applyMemoryTool(ctx, config = {}) {
       schema: writeResult,
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
-    async execute(args) { return queued(() => writeSharedMemory(agentsHome(), args)) },
+    async execute(args, exec) {
+      assertMainMemoryWriter(exec)
+      return queued(() => writeSharedMemory(agentsHome(), args))
+    },
     isConcurrencySafe: () => false,
   }))
 
   disposers.push(ctx.tools.register({
     name: config.batchToolName || 'write_shared_memory_pair',
-    description: 'Atomically coordinate one shared topic write with its AGENTS.md index write. Both complete contents and both observed revisions are required. The tool stages and validates both files before commit, keeps a recovery journal, and rolls back a partial pair.',
+    description: 'Main sessions only; subagents must return findings to their parent and cannot use this tool. Atomically coordinate one shared topic write with its AGENTS.md index write. Both complete contents and both observed revisions are required. The tool stages and validates both files before commit, keeps a recovery journal, and rolls back a partial pair.',
     parameters: {
       type: 'object',
       properties: {
@@ -96,7 +100,10 @@ export function applyMemoryTool(ctx, config = {}) {
       },
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
-    async execute(args) { return queued(() => writeSharedMemoryPair(agentsHome(), args)) },
+    async execute(args, exec) {
+      assertMainMemoryWriter(exec)
+      return queued(() => writeSharedMemoryPair(agentsHome(), args))
+    },
     isConcurrencySafe: () => false,
   }))
 

@@ -15,7 +15,7 @@ Bundle 安装四个 Cordis 插件行，可在插件管理器分别启停：
 
 | 行 ID | 能力 | 默认 |
 |---|---|---|
-| `agent-auto-memory-checkpoint` | 在 `agent/turn-stopping` 逐轮检查是否可能漏写记忆，或是否用命令通道直写了记忆文件，必要时 steer 提醒 | 开 |
+| `agent-auto-memory-checkpoint` | 在 `agent/turn-stopping` 仅主会话按用户轮次间隔检查是否可能漏写记忆，或是否用命令通道直写了记忆文件，必要时 steer 提醒 | 开 |
 | `agent-auto-memory-writer` | 注册 `write_shared_memory` 与 `write_shared_memory_pair`，只写共享 Agent 记忆根 | 开 |
 | `agent-auto-memory-project-writer` | 注册 `write_project_memory`，写会话所属项目的 `AGENTS.md` 与 `.agents/topics/` | 开 |
 | `agent-auto-memory-workspace-grant` | 按会话授权父项目根，让文件工具可写项目内其它文件 | 开 |
@@ -24,32 +24,30 @@ Bundle 安装四个 Cordis 插件行，可在插件管理器分别启停：
 
 ## 轮末检查能力
 
-**逐轮判定，不再「全局一天一次」。** 每个模式都只在专用 writer 的 settled 结果确认成功后静默；失败调用仍提醒。`mode` 有三档，默认 `strict` 保持兼容：
+**仅主会话，常规检查默认每 3 个真实用户轮次最多一次。** 子智能体（普通、分叉、嵌套及恢复）不计数、不检查；普通分叉主会话可用，但不继承父会话倒计时。恢复原会话由宿主会话投影重建进度，不另建计数日志。
 
-| mode | 触发常规提醒 | 始终保留的硬提醒 |
+| mode | 常规检查信号 | 不等间隔的提醒 |
 |---|---|---|
-| `strict` | 本轮有改变状态的工具 | 命令直写记忆、专用 writer 失败 |
-| `trigger-aware` | strict 条件，或用户消息命中“记住/以后/下次/别再/纠正”等确定性词 | 同左 |
-| `manual` | 不做一般轮末催写 | 命令直写记忆、专用 writer 失败 |
+| `strict` | 未检查的状态变更工具信号，累计用户轮次达到 minUserTurns | 明确“记住”、收尾语、命令直写和专用 writer 失败 |
+| `trigger-aware` | strict 的工作信号，另加 triggerWords 一般字面信号 | 同左 |
+| `manual` | 无常规提醒 | 仅命令直写和专用 writer 失败 |
 
-`strict` 的逐轮判据按顺序：
+- 默认 minUserTurns=3，可配置 1–100 的正整数。插件提醒、自动续跑、子智能体消息不计数；一轮中的多条真实用户消息只算一次。
+- 成功写入或完成检查回复后重新计数；没有待检查信号，即使轮数达到间隔也不提醒。写入只认 settled 成功，尝试和失败都不能冒充成功。
+- 一个目标的成功不能掩盖另一个目标失败；同一目标重试成功才清除该失败。
+- 检查轮不递归提醒；同一（会话，轮次）最多提醒一次。取消或中断的检查不视为已完成。
+- 原生 tool/call + tool/result 与 PTC tool/ptc-dispatch 走同一事件折叠。依赖宿主 sessionProjections 服务；缺失时不静默退回每轮提醒。
+- 降频只管额外兜底，用户明确记忆指令以及有价值的坑、纠正仍应由主会话及时按技能处理。
 
-1. 本轮没有任何改变状态的工具调用 → 静默（纯问答、只读轮次不打扰）。
-2. 本轮 `write_shared_memory` / `write_shared_memory_pair` / `write_project_memory` 的 settled 结果确认成功 → 静默；仅调用、revision conflict 或其它失败都不算已沉淀。
-3. 本轮在 `bash` / `pwsh` / `python` 等命令里碰了 `.agents`、`topics/`、`AGENTS.md` **且带写意图** → **强提醒**：立刻改用专用工具，别用命令通道直写、别提权。
-4. 其余「干了活但没写记忆」→ 常规提醒一次。
-5. 同一 (会话, 轮次) 只提醒一次，防重入。
-6. 任何提醒异常均放行，不影响正常对话。
-
-第 3 条优先于第 4 条：用错通道是硬错误（会撞沙箱拒绝或白费一次审批），必须在同一轮点破；「该不该沉淀」是判断题，可以温和提醒。
-
-**判据 3 看的是「写入目标」，不是「文本里出现过记忆路径」。** 只有解析出的写入目标（`>` / `>>` 的重定向对象、`Set-Content -Path`、`cp`/`mv` 的目的地、`rm`/`mkdir`/`touch` 的操作数、Python `open(path,'w')` 的路径）本身落在记忆路径上才提醒。否则
+**命令直写检测看的是「写入目标」，不是「文本里出现过记忆路径」。** 只有解析出的写入目标（`>` / `>>` 的重定向对象、`Set-Content -Path`、`cp`/`mv` 的目的地、`rm`/`mkdir`/`touch` 的操作数、Python `open(path,'w')` 的路径）本身落在记忆路径上才提醒。否则
 `echo "见 ~/.agents/topics/x.md" > /dev/null`、`grep foo ~/.agents/topics/a.md > /tmp/o.txt`、
 `cp ~/.agents/topics/a.md D:/work/backup.md` 这些都会误报——误报多了提醒就会被忽略，正好抵消检测的意义。解析不出目标时保守放行（宁可多提醒一次，也不漏掉真实直写）。
 
 `$DSH_HOME/logs/agent-auto-memory-checkpoint-last.json` 只保存最后一次审计事实；`agent-auto-memory-checkpoint-history.json` 默认有界保留最后 100 条。会话内去重 key 默认最多 256 个，长会话不会无限增长；两者都不是提醒闸门。
 
 ## 安全写入能力
+
+三个专用工具均在执行入口检查 `exec.agent.session.header`：子会话拒绝为 `MEMORY_SUBAGENT_DENIED`，无法核实主会话身份拒绝为 `MEMORY_SESSION_REQUIRED`，在任何文件访问前终止。原生与 PTC 调用适用同一限制，固定项目根不豁免；仅凭 `parentSession` 不能判子会话。普通任务文件写入能力不受本插件封禁，技能规则禁止子智能体换通道写长期记忆。
 
 工具 `write_shared_memory` 只接受：
 
@@ -109,6 +107,7 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
   config:
     enabled: true
     mode: strict                  # strict / trigger-aware / manual
+    minUserTurns: 3                # 真实主会话用户轮次间隔（1–100）
     triggerWords: ['记住', '以后', '下次', '别再']
     maxRemembered: 256            # 同一活体实例保留的 turn 去重 key 上限
     auditHistoryLimit: 100        # 0 关闭历史，只保留 last marker
@@ -165,7 +164,9 @@ node --check checkpoint.mjs
 node --check memory-tool.mjs
 node --check atomic-memory-store.mjs
 node --check memory-store.mjs
-node test-offline.mjs
+npm test
+# 或逐项运行：
+node --test test-main-session.mjs test-offline.mjs
 node test-writer.mjs
 node test-project-writer.mjs
 node test-workspace-grant.mjs

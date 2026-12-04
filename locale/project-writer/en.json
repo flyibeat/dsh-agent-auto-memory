@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Project memory writer",
-    "description": "Writes the owning project's AGENTS.md and .agents/topics/ with revision checks, backups, and atomic replacement."
+    "description": "Only main sessions may write the owning project memory; subagents are rejected. Revision checks, backups, and atomic replacement are preserved."
   }
 }

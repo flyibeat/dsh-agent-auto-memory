@@ -1,7 +1,7 @@
 {
   "name": "dsh-agent-auto-memory",
-  "version": "1.3.0",
-  "description": "Auditable automatic memory infrastructure for DeepSeek Harness: three-mode result-aware checkpoints, transactional memory writers with one previous version per target, and least-privilege session-scoped project-root grants.",
+  "version": "1.4.1",
+  "description": "Main-session-only memory checkpoints with a three-user-turn interval, guarded transactional writers, and session-scoped project-root grants.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -38,7 +38,13 @@
     "icon-project-writer.svg",
     "workspace-grant.mjs",
     "workspace-grant-entry.js",
-    "test-workspace-grant.mjs"
+    "test-workspace-grant.mjs",
+    "memory-scope.mjs",
+    "test-main-session.mjs",
+    "test-offline.mjs",
+    "test-writer.mjs",
+    "test-project-writer.mjs",
+    "test-integration.mjs"
   ],
   "license": "MIT",
   "keywords": [
@@ -58,12 +64,18 @@
       "patch": "./cordis.patch.yml"
     },
     "compatibility": {
-      "dsh": ">=0.2.1-rc.3 <0.3.0",
+      "dsh": ">=0.2.2-rc.5 <0.3.0",
       "node": ">=22.18"
     },
     "profiles": [
       "desktop",
       "web"
     ]
+  },
+  "dependencies": {
+    "zod": "^4.6.6"
+  },
+  "scripts": {
+    "test": "node --test test-main-session.mjs test-offline.mjs && node test-writer.mjs && node test-project-writer.mjs && node test-workspace-grant.mjs && node test-integration.mjs"
   }
 }

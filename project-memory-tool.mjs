@@ -1,6 +1,7 @@
 import { lstatSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { writeProjectMemory, revisionOf, validateProjectPath } from './project-memory-store.mjs'
+import { assertMainMemoryWriter } from './memory-scope.mjs'
 
 export const inject = ['tools']
 let queue = Promise.resolve()
@@ -59,7 +60,7 @@ export function applyProjectMemoryTool(ctx, config = {}) {
 
   ctx.tools.register({
     name: config.toolName || 'write_project_memory',
-    description: 'Create or atomically replace one memory file inside the project that owns the current workspace. Allowed paths are AGENTS.md and .agents/topics/<single-name>.md, resolved against the nearest ancestor directory carrying .agents or AGENTS.md (a few levels up at most). Read the file first, then pass its SHA-256 revision, or pass the literal string "absent" to create it. It cannot delete files, escape the project root, follow links, or create nested directories.',
+    description: 'Main sessions only; subagents must return findings to their parent and cannot use this tool. Create or atomically replace one memory file inside the project that owns the current workspace. Allowed paths are AGENTS.md and .agents/topics/<single-name>.md, resolved against the nearest ancestor directory carrying .agents or AGENTS.md (a few levels up at most). Read the file first, then pass its SHA-256 revision, or pass the literal string "absent" to create it. It cannot delete files, escape the project root, follow links, or create nested directories.',
     parameters: {
       type: 'object',
       properties: {
@@ -88,6 +89,7 @@ export function applyProjectMemoryTool(ctx, config = {}) {
       render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
     },
     async execute(args, exec) {
+      assertMainMemoryWriter(exec)
       const run = () => {
         validateProjectPath(args?.path)
         let root = fixedRoot

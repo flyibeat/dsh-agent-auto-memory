@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Automatic memory checkpoint",
-    "description": "Checks at the end of every turn whether durable memory may still need saving, and flags command-channel writes to memory files so the dedicated tools get used instead."
+    "description": "Main-session-only memory checks, normally at most once per three real user turns; explicit memory requests, closing signals, and write failures are handled promptly."
   }
 }
