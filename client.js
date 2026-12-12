@@ -138,12 +138,13 @@ window.__ModuleLoader__.load({
         return function () { stopped = true; clearInterval(timer); };
       }, [sessionId]);
       if (!sessionId) return null;
-      var rows = state.records;
-      if (state.status === "failed") {
-        return h("div", { style: { opacity: 0.7, fontSize: "12px" } }, "记忆记录读取失败：" + state.error);
+      var rows = state && Array.isArray(state.records) ? state.records : [];
+      var status = state && state.status ? state.status : "idle";
+      if (status === "failed") {
+        return h("div", { style: { opacity: 0.7, fontSize: "12px" } }, "记忆记录读取失败：" + (state && state.error ? state.error : "未知错误"));
       }
       if (!rows.length) {
-        return h("div", { style: { opacity: 0.65, fontSize: "12px" } }, state.status === "ready" ? "本会话还没有后台记忆写入" : "读取中…");
+        return h("div", { style: { opacity: 0.65, fontSize: "12px" } }, status === "ready" ? "本会话还没有后台记忆写入" : "读取中…");
       }
       return h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
         rows.map(function (record, index) {
