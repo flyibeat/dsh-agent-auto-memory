@@ -18,13 +18,15 @@ window.__ModuleLoader__.load({
     function collect(ctx) {
       var out = [];
       var forms = (ctx.get && ctx.get("configForms")) || ctx.configForms;
+      if (!forms) console.log("[amem-card] configForms missing");
       if (forms && typeof forms.get === "function") {
-        var ids = [ENTRY, NS, "agent-auto-memory-checkpoint", "agent-auto-memory-writer"];
+        var ids = ["agent-auto-memory-checkpoint", ENTRY, NS, "agent-auto-memory-writer"];
         for (var i = 0; i < ids.length; i += 1) {
           try { var one = forms.get(ids[i]); if (usable(one)) out.push(one); } catch (e) {}
         }
         try {
           var rows = forms.describe().getSnapshot().view.namespaces || [];
+          console.log("[amem-card] forms true, ns", JSON.stringify(rows.map(function (r) { return r.ns; })));
           for (var j = 0; j < rows.length; j += 1) {
             var id = rows[j].ns;
             if (typeof id === "string" && id.indexOf("agent-auto-memory") === 0) {
