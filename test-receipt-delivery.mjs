@@ -63,4 +63,8 @@ const log = fs.readFileSync(path.join(process.env.DSH_HOME, 'logs', 'agent-auto-
   .trim().split('\n').map((line) => JSON.parse(line))
 assert.ok(log.some((row) => row.event === 'receipt-injected' && row.count === 1), 'delivery audited')
 
+// 空队列时不该写 receipt-skip：没有待投递的东西就没什么可丢的，
+// 否则每轮 turn/start 都会刷一条无意义告警，把真正的丢失埋掉。
+assert.equal(log.filter((row) => row.event === 'receipt-skip').length, 0, 'no skip audit for an empty queue')
+
 console.log('receipt delivery tests passed')

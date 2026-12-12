@@ -7,7 +7,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { isMainMemorySession } from './memory-scope.mjs';
-import { auditEvent, backgroundRunner, takeReceipts } from './background.mjs';
+import { auditEvent, backgroundRunner, peekReceipts, takeReceipts } from './background.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -451,9 +451,11 @@ export async function applyCheckpoint(ctx, config = {}) {
   });
   ctx.on('session/event', (session, event) => {
     if (!event || event.type !== 'turn/start') return;
+    // Nothing queued means nothing to deliver: stay silent instead of auditing a skip.
+    if (!peekReceipts(session.id).length) return;
     const agent = agentHandles.get(session.id);
-    if (!agent) { auditEvent({ event: 'receipt-skip', reason: 'no-agent' }); return }
-    if (typeof agent.inject !== 'function') { auditEvent({ event: 'receipt-skip', reason: 'no-inject' }); return }
+    if (!agent) { auditEvent({ event: 'receipt-skip', reason: 'no-agent', sessionId: session.id }); return }
+    if (typeof agent.inject !== 'function') { auditEvent({ event: 'receipt-skip', reason: 'no-inject', sessionId: session.id }); return }
     // Deliver after the append that is dispatching this event returns: a splice
     // inside the append would re-enter Session.append, throw, and be swallowed.
     const deliver = () => {

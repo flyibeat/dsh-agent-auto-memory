@@ -97,6 +97,18 @@ export function summarizeActions(actions) {
   return '后台写入 ' + (parts.length ? parts.join('、') : '（无变化）') + ' · ' + stamp
 }
 
+/**
+ * Read a Session's queued receipts without consuming them, so a caller can
+ * report a skip only when something would actually be lost.
+ * @param sessionId - Session whose queue to inspect.
+ * @returns the pending receipts, oldest first.
+ */
+export function peekReceipts(sessionId) {
+  loadReceipts()
+  const list = receiptsBySession.get(sessionId)
+  return list ? list.slice() : []
+}
+
 export function takeReceipts(sessionId) {
   loadReceipts()
   const list = receiptsBySession.get(sessionId)
