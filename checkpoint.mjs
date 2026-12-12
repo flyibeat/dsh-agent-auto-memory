@@ -403,6 +403,11 @@ export async function applyCheckpoint(ctx, config = {}) {
   const reminded = new Set();
   const scheduledTurns = new Map();
   const agentHandles = new Map();
+  // Receipts are delivered on turn/start, which can happen before any turn stops
+  // in this process; register the handle at creation so the first turn is covered.
+  ctx.on('agent/created', ({ agent }) => {
+    if (agent && agent.session && agent.session.id) agentHandles.set(agent.session.id, agent);
+  });
   ctx.on('session/disposed', (session) => {
     for (const key of reminded) if (key.startsWith(session.id + '#')) reminded.delete(key);
     agentHandles.delete(session.id);
