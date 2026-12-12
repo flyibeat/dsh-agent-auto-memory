@@ -7,6 +7,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { isMainMemorySession } from './memory-scope.mjs';
+import { backgroundRunner } from './background.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -240,6 +241,7 @@ export function checkpointOptions(config = {}) {
     interval: Number.isInteger(config.minUserTurns) && config.minUserTurns > 0
       ? Math.min(config.minUserTurns, 100) : 3,
     detectSuspicious: config.detectSuspicious !== false,
+    delivery: config.delivery === 'background' ? 'background' : 'inline',
     triggers: triggerPattern(config.triggerWords),
   };
 }
@@ -399,6 +401,7 @@ export async function applyCheckpoint(ctx, config = {}) {
   // Required injection: never silently fall back to a non-replayable counter.
   const handle = await ctx.sessionProjections.register(createCheckpointDefinition(config));
   const reminded = new Set();
+  const scheduledTurns = new Map();
   ctx.on('session/disposed', (session) => {
     for (const key of reminded) if (key.startsWith(session.id + '#')) reminded.delete(key);
   });
@@ -410,11 +413,25 @@ export async function applyCheckpoint(ctx, config = {}) {
       const state = handle.stateOf(agent.session);
       const kind = checkpointDecision(state, config);
       if (!kind || state.turn !== turn) return;
+      reminded.add(key);
+      while (reminded.size > maxRemembered) reminded.delete(reminded.values().next().value);
+      if (options.delivery === 'background') {
+        const runner = backgroundRunner();
+        if (!runner) return;
+        const last = scheduledTurns.get(agent.session.id);
+        const urgent = kind === 'explicit' || kind === 'failed' || kind === 'suspicious';
+        if (!urgent && last != null && turn - last < options.interval) return;
+        const model = agent.model && typeof agent.model.current === 'function' ? agent.model.current() : undefined;
+        const scheduled = runner.schedule({ session: agent.session, turn, kind, cwd: agent.session && agent.session.header && agent.session.header.cwd, model });
+        if (scheduled) {
+          scheduledTurns.set(agent.session.id, turn);
+          markPrompted(kind, options.mode, auditHistoryLimit);
+        }
+        return;
+      }
       const text = kind === 'suspicious' ? (config.suspiciousReason || SUSPICIOUS_REASON)
         : kind === 'failed' ? '记忆沉淀检查：本轮专用记忆工具写入失败，不能当作已沉淀。先核对失败目标与 revision；能安全重试则重试，不能则明确说明未写入，不绕过权限或换通道。'
         : (config.reason || DEFAULT_REASON);
-      reminded.add(key);
-      while (reminded.size > maxRemembered) reminded.delete(reminded.values().next().value);
       await agent.steer({ id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: NS } });
       markPrompted(kind, options.mode, auditHistoryLimit);
     } catch (error) {

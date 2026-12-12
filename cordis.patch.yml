@@ -6,5 +6,7 @@
       name: 'dsh-agent-auto-memory/writer'
     - id: agent-auto-memory-project-writer
       name: 'dsh-agent-auto-memory/project-writer'
+    - id: agent-auto-memory-background
+      name: 'dsh-agent-auto-memory/background'
     - id: agent-auto-memory-workspace-grant
       name: 'dsh-agent-auto-memory/workspace-grant'
