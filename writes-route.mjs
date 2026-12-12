@@ -101,6 +101,9 @@ export function writesHandler(req, res) {
 }
 
 /** Register the route on the Host web server; absent service means nothing to do. */
+/** Anonymous diagnostic route: what URL the browser computed, and whether it reaches the Host at all. */
+export const PROBE_ROUTE = '/plugins/dsh-agent-auto-memory/panel-probe'
+
 export function applyWritesRoute(ctx) {
   if (!ctx || typeof ctx.inject !== 'function') return
   try {
@@ -111,6 +114,22 @@ export function applyWritesRoute(ctx) {
       if (connection && typeof connection.requestRejection === 'function') {
         reject = (req) => connection.requestRejection(req)
       }
+      webCtx.effect(() => webCtx.webServer.register({
+        kind: 'exact',
+        path: PROBE_ROUTE,
+        auth: 'anonymous',
+        handler: (req, res) => {
+          try {
+            const url = new URL(String((req && req.url) || '/'), 'http://localhost')
+            auditEvent({ event: 'panel-probe',
+              base: String(url.searchParams.get('base') || '').slice(0, 200),
+              target: String(url.searchParams.get('target') || '').slice(0, 200),
+              hasBoot: url.searchParams.get('boot') === '1',
+              origin: String((req && req.headers && req.headers.origin) || '') })
+          } catch {}
+          sendJson(res, 200, { ok: true })
+        },
+      }), 'agent-auto-memory: panel probe route')
       // Facts about the real browser request, so a 401 can be attributed instead of guessed:
       // whether the credential arrived at all, and what the connection provider said about it.
       try {

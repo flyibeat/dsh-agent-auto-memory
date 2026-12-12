@@ -109,6 +109,21 @@ window.__ModuleLoader__.load({
       return short + "（" + op + (size ? "，" + size : "") + "）";
     }
 
+    var PROBE_PATH = "plugins/dsh-agent-auto-memory/panel-probe";
+
+    /** Anonymous report of what this page computed, so a failed fetch is attributable. */
+    function reportProbe(sessionId, target, status) {
+      try {
+        var base = typeof document !== "undefined" && document.baseURI ? document.baseURI : "";
+        var url = new URL(PROBE_PATH, base || "http://localhost/");
+        url.searchParams.set("base", base);
+        url.searchParams.set("target", String(target || ""));
+        url.searchParams.set("boot", typeof window !== "undefined" && window.__DSH_BOOT__ ? "1" : "0");
+        if (status) url.searchParams.set("status", String(status));
+        fetch(url.pathname + url.search, { cache: "no-store" }).catch(function () {});
+      } catch (e) {}
+    }
+
     function WritesSection(props) {
       var sessionId = props.sessionId;
       var box = react.useState({ status: "idle", records: [], error: "" });
@@ -130,7 +145,9 @@ window.__ModuleLoader__.load({
             })
             .catch(function (error) {
               if (stopped) return;
-              setState({ status: "failed", records: [], error: String(error && error.message ? error.message : error) });
+              var message = String(error && error.message ? error.message : error);
+              reportProbe(sessionId, writesUrl(sessionId), message);
+              setState({ status: "failed", records: [], error: message });
             });
         };
         load();
