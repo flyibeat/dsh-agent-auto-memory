@@ -31,6 +31,8 @@ import { receiptEnabled } from './settings-state.mjs'
 const receiptsBySession = new Map()
 
 /** Take the pending write receipts for one session (cleared on read). */
+export function auditEvent(record) { audit(record) }
+
 export function takeReceipts(sessionId) {
   const list = receiptsBySession.get(sessionId)
   if (!list || !list.length) return []
