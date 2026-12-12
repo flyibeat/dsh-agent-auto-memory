@@ -3,20 +3,13 @@
   "version": "1.5.0",
   "description": "Main-session-only memory checkpoints with a three-user-turn interval, guarded transactional writers, and session-scoped project-root grants.",
   "type": "module",
-  "dsh": {
-    "client": {
-      "platform": "web",
-      "inject": [
-        "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-client-ui-settings"
-      ]
-    }
-  },
   "main": "root-entry.js",
   "exports": {
     ".": "./root-entry.js",
     "./full": "./index.js",
-    "./client": "./client.js",
+    "./client": {
+      "default": "./client.js"
+    },
     "./checkpoint": "./checkpoint-entry.js",
     "./background": "./background-entry.js",
     "./writer": "./writer-entry.js",
@@ -78,6 +71,13 @@
     "url": "git+https://github.com/flyibeat/dsh-agent-auto-memory.git"
   },
   "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    },
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
