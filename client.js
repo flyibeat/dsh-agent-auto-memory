@@ -93,8 +93,10 @@ window.__ModuleLoader__.load({
           registeredEntry = dispose;
           done = true;
         } catch (e) {
+          var message = String(e && e.message ? e.message : e);
+          if (message.indexOf('already has an entry') >= 0) { done = true; return; }
           done = false;
-          try { console.warn("[amem-card] register failed", String(e)); } catch (_) {}
+          try { console.warn("[amem-card] register failed", message); } catch (_) {}
         }
       }
       if (typeof ctx.on === "function") {
