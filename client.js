@@ -67,7 +67,8 @@ window.__ModuleLoader__.load({
         h("label", { style: { display: "flex", alignItems: "center", gap: "8px", cursor: form ? "pointer" : "default", opacity: form ? 1 : 0.6 } },
           h("input", { type: "checkbox", checked: enabled, disabled: !form, onChange: toggle }),
           h("span", null, "下一轮开头告知“已后台记入 …”")),
-        h("div", { style: { opacity: 0.65, fontSize: "12px" } }, hint));
+        h("div", { style: { opacity: 0.65, fontSize: "12px" } }, hint),
+        value.lastWrite ? h("div", { style: { opacity: 0.8, fontSize: "12px" } }, "最近写入：" + value.lastWrite) : null);
     }
 
     var registeredEntry = null;

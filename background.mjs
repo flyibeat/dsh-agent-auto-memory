@@ -33,6 +33,21 @@ const receiptsBySession = new Map()
 /** Take the pending write receipts for one session (cleared on read). */
 export function auditEvent(record) { audit(record) }
 
+/** Compact, human-readable summary of one job's writes for the plugin card. */
+export function summarizeActions(actions) {
+  const parts = (Array.isArray(actions) ? actions : [])
+    .filter((action) => action && action.changed !== false)
+    .slice(0, 3)
+    .map((action) => {
+      const name = action.path || action.topic || 'memory'
+      const kind = action.created ? '新建' : '更新'
+      const bytes = Number.isFinite(action.bytes) ? ' · ' + (action.bytes < 1024 ? action.bytes + ' B' : Math.round(action.bytes / 102.4) / 10 + ' KB') : ''
+      return name + '（' + kind + bytes + '）'
+    })
+  const stamp = new Date().toISOString().slice(5, 16).replace('T', ' ')
+  return '后台写入 ' + (parts.length ? parts.join('、') : '（无变化）') + ' · ' + stamp
+}
+
 export function takeReceipts(sessionId) {
   const list = receiptsBySession.get(sessionId)
   if (!list || !list.length) return []
@@ -249,6 +264,12 @@ export function createBackgroundRunner(ctx, config = {}) {
     return { decision, promptHash, fallback, model, transcriptChars: sliced.length }
   }
 
+  async function recordLastWrite(report) {
+    const settings = ctx.settings
+    if (!settings || typeof settings.update !== 'function') return
+    await settings.update('agent-auto-memory-checkpoint', { lastWrite: summarizeActions(report.actions) })
+  }
+
   async function runJob(job) {
     const key = keyOf(job.session.id, job.turn)
     if (inFlight.has(key)) return
@@ -283,7 +304,10 @@ export function createBackgroundRunner(ctx, config = {}) {
       report.errors.push(String(error && error.message))
       ctx.logger?.warn?.('[' + NS + '] job failed: ' + String(error))
     } finally {
-      if (report.outcome === 'written' && options.receipt !== 'none' && receiptEnabled()) queueReceipts(report.sessionId, report.actions)
+      const deliveryOn = options.receipt !== 'none' && receiptEnabled()
+      if (report.outcome === 'written' && deliveryOn) queueReceipts(report.sessionId, report.actions)
+      report.receipt = deliveryOn
+      if (report.outcome === 'written') { try { await recordLastWrite(report) } catch (error) {} }
       report.ms = Date.now() - started
       audit(report)
       inFlight.delete(key)
