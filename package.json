@@ -3,9 +3,20 @@
   "version": "1.5.0",
   "description": "Main-session-only memory checkpoints with a three-user-turn interval, guarded transactional writers, and session-scoped project-root grants.",
   "type": "module",
-  "main": "index.js",
+  "dsh": {
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ]
+    }
+  },
+  "main": "root-entry.js",
   "exports": {
-    ".": "./index.js",
+    ".": "./root-entry.js",
+    "./full": "./index.js",
+    "./client": "./client.js",
     "./checkpoint": "./checkpoint-entry.js",
     "./background": "./background-entry.js",
     "./writer": "./writer-entry.js",

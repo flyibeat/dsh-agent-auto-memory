@@ -1,5 +1,7 @@
 # One package, four independently switchable Host capabilities.
 - insert:
+    - id: agent-auto-memory-root
+      name: 'dsh-agent-auto-memory'
     - id: agent-auto-memory-checkpoint
       name: 'dsh-agent-auto-memory/checkpoint'
     - id: agent-auto-memory-writer

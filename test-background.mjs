@@ -1,4 +1,12 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'amem-unit-'))
+process.env.DSH_HOME = path.join(temp, 'dsh')
+process.env.DSH_AGENTS_HOME = path.join(temp, 'agents')
+fs.mkdirSync(process.env.DSH_HOME, { recursive: true })
+fs.mkdirSync(process.env.DSH_AGENTS_HOME, { recursive: true })
 import { createBackgroundRunner, parseDecision, planEntry } from './background.mjs'
 
 const ctx = { on() {}, logger: { info() {}, warn() {} } }

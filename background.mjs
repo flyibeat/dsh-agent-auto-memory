@@ -24,6 +24,29 @@ let activeRunner = null
 export function backgroundRunner() { return activeRunner }
 
 const NS = 'agent-auto-memory-background'
+const BUILD = 'bg-2026-12-12-fix2'
+
+import { receiptEnabled } from './settings-state.mjs'
+
+const receiptsBySession = new Map()
+
+/** Take the pending write receipts for one session (cleared on read). */
+export function takeReceipts(sessionId) {
+  const list = receiptsBySession.get(sessionId)
+  if (!list || !list.length) return []
+  receiptsBySession.delete(sessionId)
+  return list
+}
+
+function queueReceipts(sessionId, actions) {
+  const list = receiptsBySession.get(sessionId) || []
+  for (const action of actions) {
+    if (action.changed === false) continue
+    list.push({ path: action.path, operation: action.operation, bytes: action.bytes })
+  }
+  if (list.length > 12) list.splice(0, list.length - 12)
+  if (list.length) receiptsBySession.set(sessionId, list)
+}
 const DEFAULT_MAX_CHARS = 6000
 const DEFAULT_MAX_ENTRIES = 4
 
@@ -168,6 +191,7 @@ export function createBackgroundRunner(ctx, config = {}) {
   const options = {
     enabled: config.enabled !== false,
     delivery: config.delivery === 'inline' ? 'inline' : 'background',
+    receipt: config.receipt === 'none' ? 'none' : 'next-turn',
     promptPath: typeof config.promptPath === 'string' && config.promptPath.trim()
       ? path.resolve(config.promptPath.trim())
       : path.join(dshHome(), 'skills', 'agent-auto-memory', 'references', 'background-extract-prompt.md'),
@@ -257,6 +281,7 @@ export function createBackgroundRunner(ctx, config = {}) {
       report.errors.push(String(error && error.message))
       ctx.logger?.warn?.('[' + NS + '] job failed: ' + String(error))
     } finally {
+      if (report.outcome === 'written' && options.receipt !== 'none' && receiptEnabled()) queueReceipts(report.sessionId, report.actions)
       report.ms = Date.now() - started
       audit(report)
       inFlight.delete(key)
@@ -307,6 +332,7 @@ export function applyBackground(ctx, config = {}) {
   if (config.enabled === false) return
   const runner = createBackgroundRunner(ctx, config)
   activeRunner = runner
+  audit({ event: 'loaded', build: BUILD, delivery: runner.options.delivery, promptPath: runner.options.promptPath })
   ctx.logger?.info?.('[' + NS + '] loaded (delivery=' + runner.options.delivery + ', promptPath=' + runner.options.promptPath + ')')
   return runner
 }

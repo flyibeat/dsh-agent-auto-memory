@@ -7,7 +7,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { isMainMemorySession } from './memory-scope.mjs';
-import { backgroundRunner } from './background.mjs';
+import { backgroundRunner, takeReceipts } from './background.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -402,11 +402,14 @@ export async function applyCheckpoint(ctx, config = {}) {
   const handle = await ctx.sessionProjections.register(createCheckpointDefinition(config));
   const reminded = new Set();
   const scheduledTurns = new Map();
+  const agentHandles = new Map();
   ctx.on('session/disposed', (session) => {
     for (const key of reminded) if (key.startsWith(session.id + '#')) reminded.delete(key);
+    agentHandles.delete(session.id);
   });
   ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
     if (!isMainMemorySession(agent?.session)) return;
+    agentHandles.set(agent.session.id, agent);
     const key = agent.session.id + '#' + turn;
     if (reminded.has(key)) return;
     try {
@@ -439,6 +442,21 @@ export async function applyCheckpoint(ctx, config = {}) {
       markPrompted(kind, options.mode, auditHistoryLimit);
     } catch (error) {
       ctx.logger?.warn?.('[' + NS + '] turn-stopping check failed: ' + String(error));
+    }
+  });
+  ctx.on('session/event', (session, event) => {
+    if (!event || event.type !== 'turn/start') return;
+    const agent = agentHandles.get(session.id);
+    if (!agent || typeof agent.inject !== 'function') return;
+    const receipts = takeReceipts(session.id);
+    if (!receipts.length) return;
+    const shown = receipts.slice(0, 6).map((r) => r.path + '（' + (r.operation === 'create' ? '新建' : '更新') + '，' + r.bytes + ' 字节）').join('；');
+    const more = receipts.length > 6 ? '等 ' + receipts.length + ' 个文件' : '';
+    const text = '后台自动记忆已在上一轮结束时写入：' + shown + more + '。请在本轮回答开头用一句话告知用户（形如「已后台记入：…」），不要展开记忆正文，也不要重复写入这些内容。';
+    try {
+      agent.inject({ id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: NS + '-receipt' } });
+    } catch (error) {
+      ctx.logger?.warn?.('[' + NS + '] receipt inject failed: ' + String(error));
     }
   });
   ctx.logger?.info?.('[' + NS + '] loaded (main-only, mode=' + options.mode + ', minUserTurns=' + options.interval + ')');
