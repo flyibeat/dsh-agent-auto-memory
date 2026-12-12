@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Shared memory writer",
-    "description": "Writes only shared Agent memory files with revision checks, backups, and atomic replacement."
+    "description": "Only main sessions may write shared Agent memory; subagents are rejected before I/O. Revision checks, previous versions, and atomic replacement are preserved."
   }
 }

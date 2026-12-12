@@ -1,27 +1,12 @@
 /**
- * dsh-agent-auto-memory/checkpoint — 轮末记忆质检能力。
- *
- * 为什么存在：DSH 桌面端不打包 @deepseek-ai/dsh-hooks-claude-code，
- * 且其依赖的 dsh-hook-protocol 从未进入内核，所以 ~/.dsh/hooks.json 不会被读取。
- * 本插件改用 DSH 原生扩展点 agent/turn-stopping 实现同样的「轮末提醒」。
- *
- * ===== 语义 v3：三模式 + settled success =====
- * - strict（默认）：有改变状态的工具才做常规检查；
- * - trigger-aware：strict 之外，用户消息命中字面触发词也检查；
- * - manual：只保留命令直写记忆与专用 writer 失败这两类硬提醒。
- *
- * 三档共同规则：专用记忆工具只有 settled 结果成功才算已沉淀；失败不能压掉提醒。
- * 同一 (会话, 轮次) 只提醒一次，去重集合与审计历史均有上限；任何异常静默放行。
- * 用错通道优先于常规提醒，因为它是确定性的硬错误。
- *
- * 工具名与参数来源（两路并用）：
- *   - `tools/pre-execute` 的 exec.name：只覆盖模型直接发起的顶层工具调用；
- *   - `session/event` 的 `tool/call` / `tool/ptc-dispatch` 的 data.name / data.arguments：
- *     PTC 模式下嵌套工具由 dsh-ops 自己的执行层派发，不经过 dsh-tools 的
- *     `prepare()`，`tools/pre-execute` 不会触发，只靠它会漏判。
- *   （`tool/result` 里只有 `source.callId`，拿不到工具名，不能用作判据。）
+ * Main-session-only memory checkpoint. Regular checks use real user turns;
+ * explicit memory/closing signals and write failures bypass the interval.
+ * State is a pure host projection of committed events, including PTC results.
+ * Resume replays it; ordinary forks ignore the inherited prefix.
  */
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
+import { z } from 'zod';
+import { isMainMemorySession } from './memory-scope.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -30,7 +15,7 @@ const NS = 'agent-auto-memory-checkpoint';
 
 /** 常规提醒：只在「该沉淀却没沉淀」时出现。 */
 const DEFAULT_REASON =
-  '记忆沉淀检查：先判断本轮是否产生了值得沉淀的内容——通用习惯与偏好、可复用的知识点或做法、' +
+  '记忆沉淀检查：仅主会话执行。先判断自上次检查以来（含本轮）是否产生了值得沉淀的内容——通用习惯与偏好、可复用的知识点或做法、' +
   '踩过的坑、被用户纠正的判断、用户说「记住」的结论、被推翻的旧事实。有则落盘；确实没有，' +
   '回一句「本轮无新记忆」，不要为应付检查硬写。\n\n' +
   '落盘前先对照你的自动记忆技能：在技能目录里按 description 找描述「自动记忆 / 记忆沉淀 / 记忆分流」' +
@@ -248,176 +233,193 @@ function argText(args) {
   }
 }
 
-export function applyCheckpoint(ctx, config = {}) {
-  const reason = config.reason || DEFAULT_REASON;
-  const suspiciousReason = config.suspiciousReason || SUSPICIOUS_REASON;
-  const enabled = config.enabled !== false;
-  const detectSuspicious = config.detectSuspicious !== false;
-  const mode = CHECKPOINT_MODES.has(config.mode) ? config.mode : DEFAULT_MODE;
-  const triggers = triggerPattern(config.triggerWords);
-  const maxRemembered = Number.isInteger(config.maxRemembered) && config.maxRemembered > 0
-    ? Math.min(config.maxRemembered, 10000) : DEFAULT_MAX_REMEMBERED;
+/** Pure, replayable state. No message bodies or new log files are retained. */
+export function checkpointOptions(config = {}) {
+  return {
+    mode: CHECKPOINT_MODES.has(config.mode) ? config.mode : DEFAULT_MODE,
+    interval: Number.isInteger(config.minUserTurns) && config.minUserTurns > 0
+      ? Math.min(config.minUserTurns, 100) : 3,
+    detectSuspicious: config.detectSuspicious !== false,
+    triggers: triggerPattern(config.triggerWords),
+  };
+}
+
+const URGENT = /记住|记一下|记到记忆|别忘|\bremember\b|\bdon't forget\b|\bdo not forget\b/i;
+const CLOSING = /(?:^|[\s，。！？；：、,.!?;:])(?:好了|谢谢|就这样|定了|收工|先到这|先到这里)(?=$|[\s，。！？；：、,.!?;:])/;
+const MAX_PENDING = 256;
+
+const stateSchema = z.object({
+  main: z.boolean(), ownFrom: z.number().int().nonnegative(), turn: z.number().int(),
+  userTurns: z.number().int().nonnegative(), counted: z.boolean(),
+  pendingSignal: z.boolean(), wroteMemory: z.boolean(), urgent: z.boolean(),
+  checking: z.boolean(), checkReply: z.boolean(), noNewMemory: z.boolean(),
+  suspiciousWrite: z.boolean(),
+  pendingCalls: z.array(z.object({ id: z.string(), target: z.string() })),
+  failedTargets: z.array(z.string()),
+});
+
+function initialState(header, ownFrom) {
+  return {
+    main: Boolean(header?.id && header.origin === undefined),
+    ownFrom: Number.isSafeInteger(ownFrom) && ownFrom >= 0 ? ownFrom : 0,
+    turn: -1, userTurns: 0, counted: false, pendingSignal: false,
+    wroteMemory: false, urgent: false, checking: false, checkReply: false,
+    noNewMemory: false, suspiciousWrite: false, pendingCalls: [], failedTargets: [],
+  };
+}
+
+function clearCycle(state) {
+  return { ...state, userTurns: 0, pendingSignal: false };
+}
+
+function memoryTarget(name, args) {
+  // Native tool/call stores JSON text; PTC dispatch may carry parsed arguments.
+  if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = null; } }
+  // Only paths, never memory contents, enter the host's projection cache.
+  return JSON.stringify([name, args?.path ?? null, args?.topic?.path ?? null, args?.index?.path ?? null]);
+}
+
+function observeCall(state, name, args, id, options) {
+  if (typeof name !== 'string') return state;
+  const n = name.toLowerCase();
+  const memory = MEMORY_TOOLS.has(n);
+  const work = isMutating(n) || memory;
+  const suspicious = options.detectSuspicious && looksLikeMemoryWriteViaCommand(n, args);
+  if (!work && !suspicious) return state;
+  const next = { ...state, pendingSignal: state.pendingSignal || work,
+    suspiciousWrite: state.suspiciousWrite || suspicious };
+  if (memory && id != null) {
+    const key = String(id);
+    next.pendingCalls = state.pendingCalls.filter((call) => call.id !== key)
+      .concat({ id: key, target: memoryTarget(n, args) }).slice(-MAX_PENDING);
+  }
+  return next;
+}
+
+function observeResult(state, id, isError) {
+  if (id == null) return state;
+  const call = state.pendingCalls.find((entry) => entry.id === String(id));
+  if (!call) return state;
+  const next = { ...state, pendingCalls: state.pendingCalls.filter((entry) => entry !== call) };
+  if (isError) {
+    next.failedTargets = [...new Set([...state.failedTargets, call.target])].slice(-MAX_PENDING);
+    return next;
+  }
+  next.wroteMemory = true;
+  // A success for a different file must not hide a failed write.
+  next.failedTargets = state.failedTargets.filter((target) => target !== call.target);
+  return next.failedTargets.length === 0 ? clearCycle(next) : next;
+}
+
+export function createCheckpointDefinition(config = {}) {
+  const options = checkpointOptions(config);
+  // Invalidate cached folds when configurable observation semantics change.
+  const signature = JSON.stringify([2, options.mode, config.triggerWords ?? null, options.detectSuspicious]);
+  const stateVersion = Number.parseInt(createHash('sha256').update(signature).digest('hex').slice(0, 7), 16);
+  return {
+    key: NS, stateVersion, stateSchema, init: initialState,
+    apply(state, event) {
+      if (!state.main || !Number.isSafeInteger(event?.seq) || event.seq < state.ownFrom) return state;
+      const data = event.data;
+      switch (event.type) {
+        case 'turn/start': {
+          if (!Number.isSafeInteger(data?.turn) || data.turn === state.turn) return state;
+          return { ...state, turn: data.turn, counted: false, wroteMemory: false,
+            urgent: false, checking: false, checkReply: false, noNewMemory: false,
+            suspiciousWrite: false, pendingCalls: [], failedTargets: [] };
+        }
+        case 'user/message': {
+          const message = data?.message || data;
+          const kind = message?.source?.kind;
+          if (kind === NS) return { ...state, checking: true, checkReply: false };
+          // Plugin notices, automatic continuations and child messages do not count.
+          if (kind !== 'user' || state.turn < 0) return state;
+          const text = messageText(message);
+          return { ...state, counted: true,
+            userTurns: state.counted ? state.userTurns : Math.min(state.userTurns + 1, 100),
+            urgent: state.urgent || URGENT.test(text) || CLOSING.test(text),
+            pendingSignal: state.pendingSignal || (options.mode === 'trigger-aware' && Boolean(options.triggers?.test(text))) };
+        }
+        case 'tool/call':
+          return observeCall(state, data?.name, data?.arguments, data?.callId, options);
+        case 'tool/result': {
+          const message = data?.message;
+          // Current DSH stores toolCallId/isError on the tool-role message.
+          if (message?.toolCallId != null) return observeResult(state, message.toolCallId, message.isError === true);
+          // Retain compatibility with older block-shaped results on replay.
+          const blocks = message?.content;
+          if (!Array.isArray(blocks)) return state;
+          let next = state;
+          for (const block of blocks) if (block?.type === 'tool-result') {
+            next = observeResult(next, block.toolCallId, block.isError === true);
+          }
+          return next;
+        }
+        case 'tool/ptc-dispatch': {
+          const next = observeCall(state, data?.name, data?.arguments, data?.subCallId, options);
+          return observeResult(next, data?.subCallId, data?.isError === true);
+        }
+        case 'assistant/message': {
+          const message = data?.message || data;
+          const text = messageText(message).trim();
+          if (!text || data?.interrupted || message?.content?.some?.((block) => block?.type === 'tool-call')) return state;
+          const noNewMemory = /^本轮无新记忆[。.!！]?$/.test(text);
+          if (!state.checking && !noNewMemory) return state;
+          return { ...state, checkReply: state.checkReply || state.checking,
+            noNewMemory: state.noNewMemory || noNewMemory };
+        }
+        case 'turn/end':
+          if (data?.turn === state.turn && data?.reason?.kind === 'completed' &&
+              ((state.checking && state.checkReply) || state.noNewMemory)) return clearCycle(state);
+          return state;
+        default: return state;
+      }
+    },
+  };
+}
+
+export function checkpointDecision(state, config = {}) {
+  if (!state?.main || state.turn < 0 || state.checking) return null;
+  if (state.suspiciousWrite) return 'suspicious';
+  if (state.failedTargets.length > 0) return 'failed';
+  if (state.wroteMemory || state.noNewMemory || state.pendingCalls.length > 0) return null;
+  const options = checkpointOptions(config);
+  if (options.mode === 'manual' || !state.counted) return null;
+  if (state.urgent) return 'explicit';
+  return state.pendingSignal && state.userTurns >= options.interval ? 'routine' : null;
+}
+
+export async function applyCheckpoint(ctx, config = {}) {
+  if (config.enabled === false) return;
+  const options = checkpointOptions(config);
   const auditHistoryLimit = Number.isInteger(config.auditHistoryLimit) && config.auditHistoryLimit >= 0
     ? Math.min(config.auditHistoryLimit, 1000) : DEFAULT_AUDIT_HISTORY_LIMIT;
-
-  if (!enabled) {
-    ctx.logger?.debug?.(`[${NS}] disabled by config`);
-    return;
-  }
-
-  /** sessionId -> per-turn observation state. */
-  const state = new Map();
-  /** One reminder per session and turn, with bounded retention for long-lived sessions. */
+  const maxRemembered = Number.isInteger(config.maxRemembered) && config.maxRemembered > 0
+    ? Math.min(config.maxRemembered, 10000) : DEFAULT_MAX_REMEMBERED;
+  // Required injection: never silently fall back to a non-replayable counter.
+  const handle = await ctx.sessionProjections.register(createCheckpointDefinition(config));
   const reminded = new Set();
-  const reminderOrder = [];
-  const remember = (key) => {
-    if (reminded.has(key)) return false;
-    reminded.add(key);
-    reminderOrder.push(key);
-    while (reminderOrder.length > maxRemembered) reminded.delete(reminderOrder.shift());
-    return true;
-  };
-
-  const ensure = (sid) => {
-    let st = state.get(sid);
-    if (!st) {
-      st = { sawMutation: false, wroteMemory: false, memoryWriteFailed: false, suspiciousWrite: false, triggered: false, pendingMemoryCalls: new Map() };
-      state.set(sid, st);
-    }
-    return st;
-  };
-
-  /** Observe a call start. A memory attempt is work, but not success yet. */
-  const observeCall = (sid, toolName, args, callId) => {
-    if (!sid || !toolName) return;
-    const st = ensure(sid);
-    const n = String(toolName).toLowerCase();
-    if (isMutating(toolName) || MEMORY_TOOLS.has(n)) st.sawMutation = true;
-    if (MEMORY_TOOLS.has(n) && callId != null) st.pendingMemoryCalls.set(String(callId), n);
-    if (detectSuspicious && looksLikeMemoryWriteViaCommand(toolName, args)) st.suspiciousWrite = true;
-  };
-
-  /** Mark memory complete only after the durable result says success. */
-  const observeMemoryResult = (sid, callId, isError) => {
-    if (!sid || callId == null) return;
-    const st = ensure(sid);
-    const key = String(callId);
-    if (!st.pendingMemoryCalls.has(key)) return;
-    st.pendingMemoryCalls.delete(key);
-    if (isError) st.memoryWriteFailed = true;
-    else st.wroteMemory = true;
-  };
-
-  // Top-level calls expose name, arguments, and callId before execution.
-  ctx.on('tools/pre-execute', async (exec, next) => {
-    try {
-      observeCall(exec?.agent?.session?.id, exec?.name, exec?.arguments, exec?.callId);
-    } catch {
-      /* Quality checks must never block execution. */
-    }
-    return next();
-  });
-
-  // Native calls settle through tool/result; PTC subcalls settle in tool/ptc-dispatch.
-  ctx.on('session/event', (session, event) => {
-    try {
-      if (!session?.id) return;
-      if (event?.type === 'turn/start') {
-        const st = ensure(session.id);
-        st.sawMutation = false;
-        st.wroteMemory = false;
-        st.memoryWriteFailed = false;
-        st.suspiciousWrite = false;
-        st.triggered = false;
-        st.pendingMemoryCalls.clear();
-        return;
-      }
-      if (event?.type === 'user/message') {
-        const message = event?.data?.message || event?.data;
-        const sourceKind = message?.source?.kind;
-        if ((sourceKind === 'user' || sourceKind == null) && triggers?.test(messageText(message))) {
-          ensure(session.id).triggered = true;
-        }
-        return;
-      }
-      if (event?.type === 'tool/call') {
-        observeCall(session.id, event?.data?.name, event?.data?.arguments, event?.data?.callId);
-        return;
-      }
-      if (event?.type === 'tool/result') {
-        const block = event?.data?.message?.content?.find?.((item) => item?.type === 'tool-result');
-        observeMemoryResult(session.id, block?.toolCallId, block?.isError === true);
-        return;
-      }
-      if (event?.type === 'tool/ptc-dispatch') {
-        const callId = event?.data?.subCallId;
-        observeCall(session.id, event?.data?.name, event?.data?.arguments, callId);
-        observeMemoryResult(session.id, callId, event?.data?.isError === true);
-      }
-    } catch {
-      /* Silent by design. */
-    }
-  });
-
   ctx.on('session/disposed', (session) => {
-    try {
-      if (session?.id) {
-        state.delete(session.id);
-        for (const k of reminded) {
-          if (k.startsWith(`${session.id}#`)) reminded.delete(k);
-        }
-      }
-    } catch {
-      /* 静默 */
-    }
+    for (const key of reminded) if (key.startsWith(session.id + '#')) reminded.delete(key);
   });
-
-  // 轮末质检：本可结束的轮次关闭前运行
   ctx.on('agent/turn-stopping', async ({ agent, turn }) => {
+    if (!isMainMemorySession(agent?.session)) return;
+    const key = agent.session.id + '#' + turn;
+    if (reminded.has(key)) return;
     try {
-      const sid = agent?.session?.id;
-      if (!sid) return;
-
-      const st = state.get(sid);
-      if (!st) return;
-      if (st.wroteMemory === true) return;   // 专用工具已成功落盘
-      const eligible = mode === 'strict'
-        ? st.sawMutation === true
-        : mode === 'trigger-aware'
-          ? (st.sawMutation === true || st.triggered === true)
-          : (st.suspiciousWrite === true || st.memoryWriteFailed === true);
-      if (!eligible) return;
-
-      const key = `${sid}#${turn}`;
-      if (reminded.has(key)) return;         // 同轮只提醒一次
-
-      let text;
-      let kind;
-      if (st.suspiciousWrite === true) {     // 判据 3：用错通道，硬错误
-        text = suspiciousReason;
-        kind = 'suspicious';
-      } else {                               // 判据 4：干了活但没写记忆
-        text = reason;
-        kind = 'remind';
-      }
-
-      if (!remember(key)) return;
-      ctx.logger?.info?.(`[${NS}] turn-stopping: ${kind} (mode=${mode}, turn=${turn})`);
-      // steer 契约是完整 UserMessage：v4 读取端 assertMessageEventShape 要求
-      // id（非空串）、role:'user'、source 对象、content 数组，缺一即判会话 corrupt。
-      // 官方 createUserMessage 会自动补 id/role；插件拿不到该内部 API，必须自建全字段。
-      await agent.steer({
-        id: randomUUID(),
-        role: 'user',
-        content: [{ type: 'text', text }],
-        source: { kind: NS },
-      });
-      markPrompted(kind, mode, auditHistoryLimit);
+      const state = handle.stateOf(agent.session);
+      const kind = checkpointDecision(state, config);
+      if (!kind || state.turn !== turn) return;
+      const text = kind === 'suspicious' ? (config.suspiciousReason || SUSPICIOUS_REASON)
+        : kind === 'failed' ? '记忆沉淀检查：本轮专用记忆工具写入失败，不能当作已沉淀。先核对失败目标与 revision；能安全重试则重试，不能则明确说明未写入，不绕过权限或换通道。'
+        : (config.reason || DEFAULT_REASON);
+      reminded.add(key);
+      while (reminded.size > maxRemembered) reminded.delete(reminded.values().next().value);
+      await agent.steer({ id: randomUUID(), role: 'user', content: [{ type: 'text', text }], source: { kind: NS } });
+      markPrompted(kind, options.mode, auditHistoryLimit);
     } catch (error) {
-      // 判据 6：任何异常静默放行，绝不打断对话
-      ctx.logger?.warn?.(`[${NS}] turn-stopping check failed: ${String(error)}`);
+      ctx.logger?.warn?.('[' + NS + '] turn-stopping check failed: ' + String(error));
     }
   });
-
-  ctx.logger?.info?.(`[${NS}] loaded (mode=${mode}, maxRemembered=${maxRemembered}, auditHistoryLimit=${auditHistoryLimit})`);
+  ctx.logger?.info?.('[' + NS + '] loaded (main-only, mode=' + options.mode + ', minUserTurns=' + options.interval + ')');
 }

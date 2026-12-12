@@ -37,8 +37,8 @@ assert.equal((await readFile(join(base, '.agents', 'topics', '试写.md'), 'utf8
 let def
 applyProjectWriter({ tools: { register: (d) => { def = d; return () => {} } } }, {})
 assert.equal(def.name, 'write_project_memory')
-const viaTool = await def.execute({ path: '.agents/topics/工具写.md', content: '# tool' + nl, expectedRevision: 'absent' }, { agent: { session: { header: { cwd: deep } } } })
+const viaTool = await def.execute({ path: '.agents/topics/工具写.md', content: '# tool' + nl, expectedRevision: 'absent' }, { agent: { session: { id: 'main', header: { cwd: deep } } } })
 assert.equal(viaTool.root, base)
-await assert.rejects(def.execute({ path: '.agents/topics/工具写.md', content: 'x', expectedRevision: 'absent' }, {}), /project root not found/)
+await assert.rejects(def.execute({ path: '.agents/topics/工具写.md', content: 'x', expectedRevision: 'absent' }, {}), /MEMORY_SESSION_REQUIRED/)
 assert.equal(await revisionOf(join(base, '.agents', 'topics', '试写.md')), updated.revision)
 console.log('project-writer ok')
