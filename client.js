@@ -25,7 +25,8 @@ window.__ModuleLoader__.load({
           try { var one = forms.get(ids[i]); if (usable(one)) out.push(one); } catch (e) {}
         }
         try {
-          var rows = forms.describe().getSnapshot().view.namespaces || [];
+          var desc = forms.describe().getSnapshot();
+          var rows = (desc && desc.view && desc.view.namespaces) || [];
           console.log("[amem-card] forms true, ns", JSON.stringify(rows.map(function (r) { return r.ns; })));
           for (var j = 0; j < rows.length; j += 1) {
             var id = rows[j].ns;
@@ -69,6 +70,8 @@ window.__ModuleLoader__.load({
         h("div", { style: { opacity: 0.65, fontSize: "12px" } }, hint));
     }
 
+    var registeredEntry = null;
+
     function apply(ctx) {
       var slots = ctx.slots;
       if (!slots || typeof slots.register !== "function") return;
@@ -83,10 +86,11 @@ window.__ModuleLoader__.load({
         try { return slots.spec(SEAT) !== undefined; } catch (e) { return false; }
       }
       function tryRegister() {
-        if (done) return;
+        if (done || registeredEntry) return;
         if (!seatReady()) return;
         try {
           dispose = slots.register({ name: SEAT, key: BUNDLE, inject: inject }, Card);
+          registeredEntry = dispose;
           done = true;
         } catch (e) {
           done = false;
