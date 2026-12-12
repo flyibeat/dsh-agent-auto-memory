@@ -111,6 +111,37 @@ export function applyWritesRoute(ctx) {
       if (connection && typeof connection.requestRejection === 'function') {
         reject = (req) => connection.requestRejection(req)
       }
+      // Facts about the real browser request, so a 401 can be attributed instead of guessed:
+      // whether the credential arrived at all, and what the connection provider said about it.
+      try {
+        webCtx.on('webserver/request', async (req, res, next) => {
+          try {
+            const pathname = String((req && req.url) || '').split('?')[0]
+            if (pathname !== ROUTE) return await next()
+            const headers = (req && req.headers) || {}
+            const cookie = headers.cookie || ''
+            const names = cookie ? cookie.split(';').map((part) => part.split('=')[0].trim()).filter(Boolean) : []
+            let verdict = 'no-connection'
+            const live = ctx.get && ctx.get('connection')
+            const auth = live && live.authentication
+            if (auth && typeof auth.authenticate === 'function') {
+              try {
+                const outcome = auth.authenticate({
+                  headers, method: req.method, url: new URL(String(req.url), 'http://127.0.0.1'),
+                  transport: 'http', socket: req.socket,
+                })
+                verdict = outcome && outcome.rejection ? 'rejected:' + String(outcome.rejection) : outcome && outcome.peer ? 'peer' : 'undefined'
+              } catch (error) { verdict = 'threw:' + String(error && error.message ? error.message : error) }
+            }
+            try {
+              auditEvent({ event: 'panel-request', hasCookie: Boolean(cookie), cookieNames: names.join(','),
+                origin: String(headers.origin || ''), secFetchSite: String(headers['sec-fetch-site'] || ''),
+                host: String(headers.host || ''), verdict })
+            } catch {}
+          } catch {}
+          return await next()
+        })
+      } catch {}
       webCtx.effect(() => webCtx.webServer.register({
         kind: 'exact',
         path: ROUTE,
