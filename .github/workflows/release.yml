@@ -1,0 +1,59 @@
+name: Release on version tag
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag matches package version
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [[ "$TAG" != "v$PKG_VERSION" ]]; then
+            echo "Tag $TAG does not match package version $PKG_VERSION" >&2
+            exit 1
+          fi
+
+      - name: Build source archives
+        id: archives
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PREFIX="dsh-agent-auto-memory-${TAG#v}-source"
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="${PREFIX}/" -o "dist/${PREFIX}.tar.gz" "$TAG"
+          git archive --format=zip   --prefix="${PREFIX}/" -o "dist/${PREFIX}.zip" "$TAG"
+          echo "tgz=dist/${PREFIX}.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "zip=dist/${PREFIX}.zip" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          BODY="dsh-agent-auto-memory ${TAG}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists; refreshing archives"
+            gh release delete-asset "$TAG" dsh-agent-auto-memory-*-source.tar.gz --yes 2>/dev/null || true
+            gh release delete-asset "$TAG" dsh-agent-auto-memory-*-source.zip --yes 2>/dev/null || true
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --notes "$BODY" --verify-tag
+          fi
