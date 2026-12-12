@@ -417,7 +417,9 @@ export async function applyCheckpoint(ctx, config = {}) {
       while (reminded.size > maxRemembered) reminded.delete(reminded.values().next().value);
       if (options.delivery === 'background') {
         const runner = backgroundRunner();
-        if (!runner) return;
+        if (!runner) {
+          // Background component absent: fall back to the inline reminder below.
+        } else {
         const last = scheduledTurns.get(agent.session.id);
         const urgent = kind === 'explicit' || kind === 'failed' || kind === 'suspicious';
         if (!urgent && last != null && turn - last < options.interval) return;
@@ -428,6 +430,7 @@ export async function applyCheckpoint(ctx, config = {}) {
           markPrompted(kind, options.mode, auditHistoryLimit);
         }
         return;
+        }
       }
       const text = kind === 'suspicious' ? (config.suspiciousReason || SUSPICIOUS_REASON)
         : kind === 'failed' ? '记忆沉淀检查：本轮专用记忆工具写入失败，不能当作已沉淀。先核对失败目标与 revision；能安全重试则重试，不能则明确说明未写入，不绕过权限或换通道。'
