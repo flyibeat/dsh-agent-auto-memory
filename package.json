@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-auto-memory",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Main-session-only memory checkpoints with a three-user-turn interval, guarded transactional writers, and session-scoped project-root grants.",
   "type": "module",
   "main": "index.js",
