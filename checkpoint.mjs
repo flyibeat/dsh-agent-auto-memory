@@ -447,7 +447,8 @@ export async function applyCheckpoint(ctx, config = {}) {
   ctx.on('session/event', (session, event) => {
     if (!event || event.type !== 'turn/start') return;
     const agent = agentHandles.get(session.id);
-    if (!agent || typeof agent.inject !== 'function') return;
+    if (!agent) { audit({ event: 'receipt-skip', reason: 'no-agent' }); return }
+    if (typeof agent.inject !== 'function') { audit({ event: 'receipt-skip', reason: 'no-inject' }); return }
     const receipts = takeReceipts(session.id);
     if (!receipts.length) return;
     const shown = receipts.slice(0, 6).map((r) => r.path + '（' + (r.operation === 'create' ? '新建' : '更新') + '，' + r.bytes + ' 字节）').join('；');

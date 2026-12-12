@@ -52,6 +52,7 @@ export function takeReceipts(sessionId) {
   const list = receiptsBySession.get(sessionId)
   if (!list || !list.length) return []
   receiptsBySession.delete(sessionId)
+  audit({ event: 'receipt-taken', sessionId, count: list.length })
   return list
 }
 
@@ -63,6 +64,7 @@ function queueReceipts(sessionId, actions) {
   }
   if (list.length > 12) list.splice(0, list.length - 12)
   if (list.length) receiptsBySession.set(sessionId, list)
+  audit({ event: 'receipt-queued', sessionId, count: list.length })
 }
 const DEFAULT_MAX_CHARS = 6000
 const DEFAULT_MAX_ENTRIES = 4
@@ -265,9 +267,18 @@ export function createBackgroundRunner(ctx, config = {}) {
   }
 
   async function recordLastWrite(report) {
+    const summary = summarizeActions(report.actions)
     const settings = ctx.settings
-    if (!settings || typeof settings.update !== 'function') return
-    await settings.update('agent-auto-memory-checkpoint', { lastWrite: summarizeActions(report.actions) })
+    if (!settings || typeof settings.update !== 'function') {
+      audit({ event: 'last-write-skip', reason: 'settings-unavailable' })
+      return
+    }
+    try {
+      await settings.update('agent-auto-memory-checkpoint', { lastWrite: summary })
+      audit({ event: 'last-write', summary })
+    } catch (error) {
+      audit({ event: 'last-write-error', error: String(error && error.message) })
+    }
   }
 
   async function runJob(job) {
