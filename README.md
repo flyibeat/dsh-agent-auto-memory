@@ -9,16 +9,18 @@ DeepSeek Harness（DSH）的自动记忆基础设施插件，与 Agent Skill `ag
 
 插件不总结对话，也不自行决定记什么；内容决策始终由 Agent 按 Skill 执行。
 
-## 一个包，四项独立能力
+## 一个包，六项独立能力
 
-Bundle 安装四个 Cordis 插件行，可在插件管理器分别启停：
+Bundle 安装六个 Cordis 插件行，可在插件管理器分别启停：
 
 | 行 ID | 能力 | 默认 |
 |---|---|---|
+| `agent-auto-memory-root` | 包的聚合入口，让整个 bundle 有一个稳定的根行可启停；自身不注册能力 | 开 |
 | `agent-auto-memory-checkpoint` | 在 `agent/turn-stopping` 仅主会话按用户轮次间隔检查是否可能漏写记忆，或是否用命令通道直写了记忆文件，必要时 steer 提醒 | 开 |
 | `agent-auto-memory-writer` | 注册 `write_shared_memory` 与 `write_shared_memory_pair`，只写共享 Agent 记忆根 | 开 |
 | `agent-auto-memory-project-writer` | 注册 `write_project_memory`，写会话所属项目的 `AGENTS.md` 与 `.agents/topics/` | 开 |
-| `agent-auto-memory-workspace-grant` | 按会话授权父项目根，让文件工具可写项目内其它文件 | 开 |
+| `agent-auto-memory-background` | 轮末之后独立跑后台写盘（不占交付路径），并注册会话面板路由 `/plugins/dsh-agent-auto-memory/writes` 供「记忆写入」小节读取 | 开 |
+| `agent-auto-memory-workspace-grant` | 按会话授权项目根，让文件工具可写项目内其它文件 | 开 |
 
 也可在 profile patch 中按 ID 设置 `disabled: true`，互不影响。
 
@@ -98,6 +100,30 @@ Bundle 安装四个 Cordis 插件行，可在插件管理器分别启停：
 
 marker 必须是物理文件/目录，符号链接与 junction 不算项目标记；Windows 路径比较忽略大小写。每个插件实例独立保存 Session grant，`session/disposed` 时立即调用 disposer，恢复/派生会话仍需重新登记。
 
+## 后台投递与会话面板
+
+把 checkpoint 的 `delivery` 设为 `background` 后，它在 `agent/turn-stopping` 只**调度**，真正的写盘由 background 组件在轮末之后独立跑（读转录 → 调模型 → 写盘），不占交付路径。
+
+| 组件 | 配置项 | 说明 |
+|---|---|---|
+| checkpoint | `delivery` | `inline`（**默认**，在提醒轮里直接写）／`background`（轮末之后独立跑，需 background 行在位；不在位时自动退回 inline） |
+| checkpoint | `receipt` | 后台写入后，下一轮开头由模型用一句话告知写了哪些文件 |
+| background | `receipt` | `next-turn`（默认）／`none` |
+| background | `promptPath` | 抽取提示词路径，默认 `$DSH_HOME/skills/agent-auto-memory/references/background-extract-prompt.md` |
+| background | `model` | `{ provider, model }` 固定抽取模型；不填走当前会话模型 |
+| background | `maxTranscriptChars` / `maxEntries` | 转录截断长度与单轮最多写入条目数（上限 8） |
+| background | `dryRun` | 只跑抽取与判定，不落盘 |
+
+**回执**：写盘成功后动作会排进回执队列（落盘 `$DSH_HOME/logs/agent-auto-memory-receipts.json`，24 小时过期），下一次 `turn/start` 时以一条 user 消息注入，让模型在回答开头一句话告知。两个已知边界：投递必须发生在 `turn/start` 那次 append **返回之后**（append 边界内注入会被拒、异常被吞而回执已从队列删除）；插件升级后的第一个 `turn/start` 句柄尚未登记，会记一条 `receipt-skip no-agent` 并保留队列，晚一轮再投，不会丢。
+
+**会话面板**：客户端注册 `conversation.session.panel.section` 一项「记忆写入」，数据来自宿主路由 `/plugins/dsh-agent-auto-memory/writes?sessionId=`（读同一份审计日志，按会话过滤 `finished` 的 `actions[]`）。该路由是 `auth: required`：**本机桌面窗口可用，经反代域名访问会 401**（浏览器侧没有桌面凭据）。这是已知边界，不是写盘失败——写盘是否发生要看审计。
+
+**怎么验证**（不用截图）：审计文件 `$DSH_HOME/logs/agent-auto-memory-background.jsonl` 里
+
+- `scheduled → receipt-queued → finished` 三段齐全，才算真写；`finished.actions[].revision` 可与磁盘逐文件对账；
+- `receipt-injected` 表示回执确实注入到了下一轮；只有 `receipt-skip` 说明被跳过（`no-agent` 会在下一轮重试）；
+- `panel-fetch` 表示面板确实拉过数据；`panel-request` / `panel-probe` 用于把 401 归因到凭据、围栏还是 provider。
+
 ## 配置
 
 ### 自定义 checkpoint
@@ -146,11 +172,64 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 plugin_manager install_bundle <本地目录、tgz、npm spec 或 GitHub spec>
 ```
 
+### 装的是哪个版本：tag 会被钉成 commit
+
+推荐按 tag 安装：
+
+```text
+plugin_manager install_bundle github:flyibeat/dsh-agent-auto-memory#v1.6.11
+```
+
+pnpm 会把 `#v1.6.11` 解析成该 tag 指向的具体 commit，并把它写进 profile 的 `pnpm-lock.yaml`：
+
+```yaml
+dsh-agent-auto-memory:
+  specifier: github:flyibeat/dsh-agent-auto-memory#v1.6.11
+  version: https://codeload.github.com/flyibeat/dsh-agent-auto-memory/tar.gz/<commit>
+```
+
+**装完就钉死在这个 commit**：仓库后续怎么提交、怎么发版，本机都不会自动跟随；`pnpm install` 也只会还原同一个 commit。
+
+### 升级：只能显式做，没有一键更新
+
+插件管理器里的「更新」只对两种安装源开放：npm 注册表包，或**钉到 40 位完整 commit** 的 Git spec。按 tag 装进来的包两个条件都不满足，因此：
+
+- 插件详情页**不会出现版本区块**，也没有「检查更新」按钮；
+- 不能靠再点一次「安装」升级——HMR 下同名依赖已存在时会直接报 `already-installed`；
+- 想升级就显式改依赖并重装：
+
+```powershell
+# 方式一：走 dsh CLI（内部转给 pnpm）
+dsh plugin --profile <profile> add github:flyibeat/dsh-agent-auto-memory#v1.6.11
+
+# 方式二：改 profile 的 package.json 依赖后重装
+pnpm install
+```
+
+改完用插件管理器重载对应行，并在新会话里确认六行 active。**升级不会动你的记忆文件**：共享根与项目根都在 profile 之外。
+
+### 兼容性：只有 `engines.dsh` 说了算
+
+宿主判断一个 bundle 能不能跑，只读 `engines.dsh`。读不到就退回 `@deepseek-ai/dsh*` 的 `peerDependencies`；两样都没有，就当作**没有要求**——任何 dsh 版本都放行。
+
+本包声明：
+
+```json
+"engines": { "dsh": ">=0.2.2-rc.5 <0.4.0-0" }
+```
+
+两个边界值得说明，因为都反直觉：
+
+- **上界写成 `0.4.0-0` 而不是 `0.4.0`**：宿主用 `semver.satisfies(runtime, range, { includePrerelease: true })` 比较。开了 `includePrerelease` 之后，裸 `<0.4.0` 会把 `0.4.0-rc.1`、`0.4.0-alpha.1` 也算满足，`-0` 才真正把 0.4 整条线（含预发布）挡在外面。
+- **下界带 `-rc.5`**：同理，预发布参与比较，`>=0.2.2-rc.5` 才能覆盖 0.2.2 的 rc 线；写成 `^0.2.2` 在默认 semver 语义下反而不匹配任何预发布。
+
+`dsh.compatibility.dsh` 与 `engines.dsh` 写成同一个值，`test-engines.mjs` 会断言两者相等，避免文档与强制值漂移。不满足 `engines.dsh` 时，安装会被拒绝，并可用精确到 `包名@版本 + 运行时版本` 的豁免放行（有崩溃与数据丢失风险）。
+
 从旧 `dsh-memory-checkpoint` 升级时：先安装并验证新包，再移除旧包，避免同一轮末事件被两个插件重复监听。旧 GitHub 仓库改名后应由 GitHub 自动重定向；profile 依赖仍需切到新包名。
 
 ## 与记忆目录迁移的顺序
 
-1. 安装并确认四项插件行 active，工具目录可见 `write_shared_memory`、`write_shared_memory_pair`、`write_project_memory`。
+1. 安装并确认六项插件行 active，工具目录可见 `write_shared_memory`、`write_shared_memory_pair`、`write_project_memory`。
 2. 原子创建 `~/.agents/AGENTS.md` 与 `~/.agents/topics/`。
 3. 把 `~/.dsh/AGENTS.md` 缩减为受保护规则层；旧 `~/.dsh/topics` 暂留作回滚副本。
 4. 新会话验证两份根均自动注入。
