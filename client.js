@@ -17,7 +17,7 @@ window.__ModuleLoader__.load({
 
     function collect(ctx) {
       var out = [];
-      var forms = (ctx.get && ctx.get("configForms")) || ctx.configForms;
+      var forms = ctx.configForms;
       if (!forms) console.log("[amem-card] configForms missing");
       if (forms && typeof forms.get === "function") {
         var ids = ["agent-auto-memory-checkpoint", ENTRY, NS, "agent-auto-memory-writer"];
@@ -112,7 +112,7 @@ window.__ModuleLoader__.load({
     }
 
     exports.name = "agent-auto-memory-client";
-    exports.inject = ["slots"];
+    exports.inject = ["slots", "configForms"];
     exports.apply = apply;
     return module.exports;
   },
