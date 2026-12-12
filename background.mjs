@@ -124,7 +124,7 @@ async function applyEntry(plan, context, options) {
   const relTopic = plan.scope === 'project' ? '.agents/topics/' + plan.topic : 'topics/' + plan.topic
   const target = path.join(root, relTopic)
   const existing = await readTextIfPresent(target)
-  const expectedRevision = existing === undefined ? 'absent' : revisionOf(target)
+  const expectedRevision = existing === undefined ? 'absent' : await revisionOf(target)
   const rootFile = path.join(root, 'AGENTS.md')
   const rootText = (await readTextIfPresent(rootFile)) || ''
   const budget = parseBudget(rootText)
@@ -137,7 +137,7 @@ async function applyEntry(plan, context, options) {
     limits: { bytes: budget.longdocKb * 1024, entries: budget.longdocEntries },
   })
   if (!composed.changed) return { topic: plan.topic, skipped: composed.skipped, changed: false }
-  const rootRevision = revisionOf(rootFile)
+  const rootRevision = await revisionOf(rootFile)
   let index = null
   if (existing === undefined) {
     const keywords = plan.tags || keywordsFromTopic(composed.text).normalized
@@ -195,7 +195,7 @@ export function createBackgroundRunner(ctx, config = {}) {
 
   async function collectDecision(job) {
     const buffer = buffers.get(job.session.id)
-    if (!buffer || (!buffer.user.length && !buffer.assistant.length)) return { skip: true, reason: 'empty-transcript' }
+    if (!buffer || (!buffer.user.length && !buffer.assistant.length)) return { decision: { skip: true, reason: 'empty-transcript' }, promptHash: '', fallback: false, model: job.model, transcriptChars: 0 }
     const transcript = (buffer.user.map((text) => '用户：' + text).join('\n') + '\n' + buffer.assistant.map((text) => '助手：' + text).join('\n')).trim()
     const sliced = transcript.length > options.maxChars ? transcript.slice(-options.maxChars) : transcript
     const prompts = await readTextIfPresent(options.promptPath)
