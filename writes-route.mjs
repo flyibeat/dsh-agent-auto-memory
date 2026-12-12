@@ -6,6 +6,7 @@
  * truth is the audit log the background component already appends to.
  */
 import fs from 'node:fs'
+import { auditEvent } from './background.mjs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -77,11 +78,21 @@ function sendJson(res, status, body) {
 }
 
 /** Request handler for GET /plugins/dsh-agent-auto-memory/writes?sessionId=… */
+const announced = new Set()
+
+/** Record the first panel fetch per Session, so the panel is provably wired. */
+function announce(sessionId) {
+  if (announced.has(sessionId)) return
+  announced.add(sessionId)
+  try { auditEvent({ event: 'panel-fetch', sessionId }) } catch {}
+}
+
 export function writesHandler(req, res) {
   try {
     const url = new URL(String(req && req.url ? req.url : '/'), 'http://localhost')
     const sessionId = url.searchParams.get('sessionId') || ''
     const limit = Number.parseInt(url.searchParams.get('limit') || '', 10)
+    if (sessionId) announce(sessionId)
     const records = readSessionWrites(sessionId, Number.isInteger(limit) ? limit : MAX_RECORDS)
     sendJson(res, 200, { sessionId, count: records.length, records })
   } catch (error) {
