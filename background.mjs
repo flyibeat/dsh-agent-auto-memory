@@ -24,13 +24,62 @@ let activeRunner = null
 export function backgroundRunner() { return activeRunner }
 
 const NS = 'agent-auto-memory-background'
-const BUILD = 'bg-2026-12-12-fix2'
+const BUILD = 'bg-2026-12-12-fix3'
 
 import { receiptEnabled } from './settings-state.mjs'
 
-const receiptsBySession = new Map()
+const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000
+const RECEIPT_MAX_PER_SESSION = 12
+const RECEIPT_MAX_SESSIONS = 32
 
-/** Take the pending write receipts for one session (cleared on read). */
+const receiptsBySession = new Map()
+let receiptsLoaded = false
+
+function receiptsFile() {
+  return path.join(dshHome(), 'logs', 'agent-auto-memory-receipts.json')
+}
+
+/** Receipts survive a host restart: the queue is mirrored to disk, not just kept in memory. */
+function loadReceipts() {
+  if (receiptsLoaded) return
+  receiptsLoaded = true
+  try {
+    const parsed = JSON.parse(fs.readFileSync(receiptsFile(), 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+    const now = Date.now()
+    for (const [sessionId, rows] of Object.entries(parsed)) {
+      if (!Array.isArray(rows)) continue
+      const kept = rows
+        .filter((row) => row && typeof row.path === 'string')
+        .filter((row) => !Number.isFinite(row.at) || now - row.at <= RECEIPT_TTL_MS)
+        .slice(-RECEIPT_MAX_PER_SESSION)
+      if (kept.length) receiptsBySession.set(sessionId, kept)
+    }
+  } catch {
+    /* Absent or unreadable: start with an empty queue. */
+  }
+}
+
+function saveReceipts() {
+  try {
+    const file = receiptsFile()
+    const out = {}
+    for (const sessionId of [...receiptsBySession.keys()].slice(-RECEIPT_MAX_SESSIONS)) {
+      const rows = receiptsBySession.get(sessionId)
+      if (rows && rows.length) out[sessionId] = rows.slice(-RECEIPT_MAX_PER_SESSION)
+    }
+    if (!Object.keys(out).length) {
+      try { fs.unlinkSync(file) } catch { /* already gone */ }
+      return
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify(out, null, 2), 'utf8')
+  } catch {
+    /* Receipt persistence must never break a turn. */
+  }
+}
+
+/** Exposed so the checkpoint component can record its own audit lines. */
 export function auditEvent(record) { audit(record) }
 
 /** Compact, human-readable summary of one job's writes for the plugin card. */
@@ -49,21 +98,26 @@ export function summarizeActions(actions) {
 }
 
 export function takeReceipts(sessionId) {
+  loadReceipts()
   const list = receiptsBySession.get(sessionId)
   if (!list || !list.length) return []
   receiptsBySession.delete(sessionId)
+  saveReceipts()
   audit({ event: 'receipt-taken', sessionId, count: list.length })
   return list
 }
 
 function queueReceipts(sessionId, actions) {
+  loadReceipts()
   const list = receiptsBySession.get(sessionId) || []
+  const at = Date.now()
   for (const action of actions) {
     if (action.changed === false) continue
-    list.push({ path: action.path, operation: action.operation, bytes: action.bytes })
+    list.push({ path: action.path, operation: action.operation, bytes: action.bytes, at })
   }
-  if (list.length > 12) list.splice(0, list.length - 12)
+  if (list.length > RECEIPT_MAX_PER_SESSION) list.splice(0, list.length - RECEIPT_MAX_PER_SESSION)
   if (list.length) receiptsBySession.set(sessionId, list)
+  saveReceipts()
   audit({ event: 'receipt-queued', sessionId, count: list.length })
 }
 const DEFAULT_MAX_CHARS = 6000

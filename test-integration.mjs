@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict'
-import { apply } from './index.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+// 组合接线会 apply 后台组件，它会把 loaded 写进真实 DSH_HOME 的审计日志；先指向临时目录。
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'amem-integration-'))
+process.env.DSH_HOME = path.join(temp, 'dsh')
+process.env.DSH_AGENTS_HOME = path.join(temp, 'agents')
+fs.mkdirSync(process.env.DSH_HOME, { recursive: true })
+fs.mkdirSync(process.env.DSH_AGENTS_HOME, { recursive: true })
+const { apply } = await import('./index.js')
 
 function context() {
   const handlers = new Map()
