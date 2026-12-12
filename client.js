@@ -71,6 +71,90 @@ window.__ModuleLoader__.load({
         value.lastWrite ? h("div", { style: { opacity: 0.8, fontSize: "12px" } }, "最近写入：" + value.lastWrite) : null);
     }
 
+    var PANEL_SECTION = "conversation.session.panel.section";
+    var PANEL_ID = "agent-auto-memory-writes";
+    var WRITES_PATH = "plugins/dsh-agent-auto-memory/writes";
+
+    function writesUrl(sessionId) {
+      var base = typeof document !== "undefined" && document.baseURI ? document.baseURI : "http://localhost/";
+      try {
+        var url = new URL(WRITES_PATH, base);
+        url.searchParams.set("sessionId", String(sessionId));
+        return url.pathname + url.search;
+      } catch (e) {
+        return "/" + WRITES_PATH + "?sessionId=" + encodeURIComponent(String(sessionId));
+      }
+    }
+
+    function stampLabel(at) {
+      if (typeof at !== "string" || at.length < 16) return "";
+      var d = new Date(at);
+      if (isNaN(d.getTime())) return "";
+      var pad = function (n) { return n < 10 ? "0" + n : String(n); };
+      return (d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+    }
+
+    function sizeLabel(bytes) {
+      if (typeof bytes !== "number" || !isFinite(bytes)) return "";
+      if (bytes < 1024) return bytes + " B";
+      return (Math.round(bytes / 102.4) / 10) + " KB";
+    }
+
+    function actionLabel(action) {
+      var name = String(action.path || action.topic || "memory");
+      var parts = name.split("/");
+      var short = parts[parts.length - 1] || name;
+      var op = action.operation === "create" ? "新建" : "更新";
+      var size = sizeLabel(action.bytes);
+      return short + "（" + op + (size ? "，" + size : "") + "）";
+    }
+
+    function WritesSection(props) {
+      var sessionId = props.sessionId;
+      var box = react.useState({ status: "idle", records: [], error: "" });
+      var state = box[0];
+      var setState = box[1];
+      react.useEffect(function () {
+        if (!sessionId) return undefined;
+        var stopped = false;
+        var load = function () {
+          fetch(writesUrl(sessionId), { cache: "no-store" })
+            .then(function (response) {
+              if (!response.ok) throw new Error("HTTP " + response.status);
+              return response.json();
+            })
+            .then(function (body) {
+              if (stopped) return;
+              var records = body && Array.isArray(body.records) ? body.records : [];
+              setState({ status: "ready", records: records, error: "" });
+            })
+            .catch(function (error) {
+              if (stopped) return;
+              setState({ status: "failed", records: [], error: String(error && error.message ? error.message : error) });
+            });
+        };
+        load();
+        var timer = setInterval(load, 8000);
+        return function () { stopped = true; clearInterval(timer); };
+      }, [sessionId]);
+      if (!sessionId) return null;
+      var rows = state.records;
+      if (state.status === "failed") {
+        return h("div", { style: { opacity: 0.7, fontSize: "12px" } }, "记忆记录读取失败：" + state.error);
+      }
+      if (!rows.length) {
+        return h("div", { style: { opacity: 0.65, fontSize: "12px" } }, state.status === "ready" ? "本会话还没有后台记忆写入" : "读取中…");
+      }
+      return h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+        rows.map(function (record, index) {
+          var actions = Array.isArray(record.actions) ? record.actions : [];
+          var shown = actions.slice(0, 3).map(actionLabel).join("、");
+          var more = actions.length > 3 ? " 等 " + actions.length + " 个文件" : "";
+          return h("div", { key: "amem-write-" + index, style: { fontSize: "12px", lineHeight: "1.5" } },
+            h("div", { style: { opacity: 0.75 } }, (stampLabel(record.at) || "—") + (record.turn != null ? " · 第 " + record.turn + " 轮" : "")),
+            h("div", null, shown + more));
+        }));
+    }
     var registeredEntry = null;
 
     function apply(ctx) {
@@ -104,6 +188,27 @@ window.__ModuleLoader__.load({
         try { ctx.on("slots/changed", tryRegister); } catch (e) {}
       }
       tryRegister();
+
+      // Session panel: what the background writer recorded for this Session.
+      if (typeof slots.inject === "function") {
+        var mountPanel = function () {
+          return slots.inject(PANEL_SECTION, function () {
+            return slots.register({
+              name: PANEL_SECTION,
+              id: PANEL_ID,
+              order: 260,
+              label: function () { return "记忆写入"; },
+            }, WritesSection);
+          });
+        };
+        var panelDispose;
+        try { panelDispose = mountPanel(); } catch (e) {
+          try { console.warn("[amem-panel] section failed", String(e && e.message ? e.message : e)); } catch (_) {}
+        }
+        if (typeof ctx.effect === "function" && typeof panelDispose === "function") {
+          ctx.effect(function () { return panelDispose; }, "auto-memory session panel section");
+        }
+      }
       if (typeof ctx.effect === "function") {
         if (!done) {
           var timer = setTimeout(tryRegister, 400);

@@ -1,0 +1,125 @@
+/**
+ * Browser route: the memory writes this plugin recorded for one Session.
+ *
+ * The Session panel reads it to show what the background writer put on disk,
+ * so the records stay readable even when the next turn never arrives. Source of
+ * truth is the audit log the background component already appends to.
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+export const ROUTE = '/plugins/dsh-agent-auto-memory/writes'
+export const MAX_RECORDS = 30
+export const MAX_AUDIT_LINES = 4000
+
+function dshHome() {
+  const value = process.env.DSH_HOME
+  return path.resolve(value && value.trim() ? value.trim() : path.join(os.homedir(), '.dsh'))
+}
+
+function auditFile() {
+  return path.join(dshHome(), 'logs', 'agent-auto-memory-background.jsonl')
+}
+
+/** Compact one action for the panel; the audit file keeps the full entry. */
+function actionRow(action) {
+  const bytes = Number.isFinite(action && action.bytes) ? action.bytes : undefined
+  return {
+    topic: String((action && action.topic) || ''),
+    path: String((action && action.path) || ''),
+    operation: action && action.operation === 'create' ? 'create' : 'update',
+    ...(bytes === undefined ? {} : { bytes }),
+    ...(action && action.root ? { root: String(action.root) } : {}),
+  }
+}
+
+/**
+ * Records of this Session's finished background jobs, newest first.
+ * @param sessionId - Session to filter on.
+ * @param limit - Maximum records returned.
+ * @returns records; an unreadable audit file yields none, never a throw.
+ */
+export function readSessionWrites(sessionId, limit = MAX_RECORDS) {
+  if (typeof sessionId !== 'string' || !sessionId.trim()) return []
+  const want = Math.max(1, Math.min(Number.isInteger(limit) ? limit : MAX_RECORDS, MAX_RECORDS))
+  let text
+  try {
+    text = fs.readFileSync(auditFile(), 'utf8')
+  } catch {
+    return []
+  }
+  const lines = text.split('\n').filter(Boolean)
+  const tail = lines.length > MAX_AUDIT_LINES ? lines.slice(-MAX_AUDIT_LINES) : lines
+  const out = []
+  for (let index = tail.length - 1; index >= 0 && out.length < want; index -= 1) {
+    let row
+    try { row = JSON.parse(tail[index]) } catch { continue }
+    if (!row || row.event !== 'finished' || row.sessionId !== sessionId) continue
+    const actions = Array.isArray(row.actions) ? row.actions.filter((one) => one && one.path) : []
+    if (!actions.length) continue
+    out.push({
+      at: String(row.at || ''),
+      turn: Number.isInteger(row.turn) ? row.turn : undefined,
+      kind: String(row.kind || ''),
+      outcome: String(row.outcome || ''),
+      ...(Number.isFinite(row.ms) ? { ms: row.ms } : {}),
+      ...(row.model && row.model.model ? { model: String(row.model.model) } : {}),
+      actions: actions.map(actionRow),
+    })
+  }
+  return out
+}
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+  res.end(JSON.stringify(body))
+}
+
+/** Request handler for GET /plugins/dsh-agent-auto-memory/writes?sessionId=… */
+export function writesHandler(req, res) {
+  try {
+    const url = new URL(String(req && req.url ? req.url : '/'), 'http://localhost')
+    const sessionId = url.searchParams.get('sessionId') || ''
+    const limit = Number.parseInt(url.searchParams.get('limit') || '', 10)
+    const records = readSessionWrites(sessionId, Number.isInteger(limit) ? limit : MAX_RECORDS)
+    sendJson(res, 200, { sessionId, count: records.length, records })
+  } catch (error) {
+    sendJson(res, 500, { error: String(error && error.message ? error.message : error) })
+  }
+}
+
+/** Register the route on the Host web server; absent service means nothing to do. */
+export function applyWritesRoute(ctx) {
+  if (!ctx || typeof ctx.inject !== 'function') return
+  try {
+    ctx.inject(['webServer'], (webCtx) => {
+      if (!webCtx || !webCtx.webServer || typeof webCtx.webServer.register !== 'function') return
+      let reject = () => undefined
+      const connection = ctx.get && ctx.get('connection')
+      if (connection && typeof connection.requestRejection === 'function') {
+        reject = (req) => connection.requestRejection(req)
+      }
+      webCtx.effect(() => webCtx.webServer.register({
+        kind: 'exact',
+        path: ROUTE,
+        auth: 'required',
+        handler: (req, res, peer) => {
+          if (peer !== undefined && peer && peer.signal && peer.signal.aborted) {
+            sendJson(res, 401, { error: 'unauthorized' })
+            return
+          }
+          let denied
+          try { denied = peer !== undefined ? undefined : reject(req) } catch { denied = 503 }
+          if (denied !== undefined) {
+            sendJson(res, denied, { error: denied === 401 ? 'unauthorized' : 'forbidden' })
+            return
+          }
+          writesHandler(req, res)
+        },
+      }), 'agent-auto-memory: session writes route')
+    })
+  } catch {
+    /* The route is optional: a profile without the web server keeps working. */
+  }
+}

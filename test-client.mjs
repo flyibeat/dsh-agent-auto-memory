@@ -10,12 +10,21 @@ assert.deepEqual(ex.inject, ['slots', 'configForms'])
 const registered = []
 const form = { getSnapshot: () => ({ status: 'ready', value: { receipt: true } }), subscribe: () => () => {}, set: () => true }
 const ctx = {
-  slots: { spec: (n) => (n === 'plugins.bundle.config' ? {} : undefined), register: (s, c) => { registered.push([s, c]); return () => {} } },
+  slots: {
+    spec: (n) => (n === 'plugins.bundle.config' ? {} : undefined),
+    register: (s, c) => { registered.push([s, c]); return () => {} },
+    inject: (n, fn) => (n === 'conversation.session.panel.section' ? fn() : () => {}),
+  },
   configForms: { get: () => form, describe: () => ({ getSnapshot: () => ({ view: { namespaces: [] } }) }) },
 }
 ex.apply(ctx)
-assert.equal(registered.length, 1, 'one registration')
-assert.equal(registered[0][0].name, 'plugins.bundle.config')
-assert.equal(registered[0][0].key, 'dsh-agent-auto-memory')
-assert.equal(typeof registered[0][1], 'function', 'component')
+const card = registered.find(([spec]) => spec.name === 'plugins.bundle.config')
+assert.ok(card, 'settings card registered')
+assert.equal(card[0].key, 'dsh-agent-auto-memory')
+assert.equal(typeof card[1], 'function', 'card component')
+const panel = registered.find(([spec]) => spec.name === 'conversation.session.panel.section')
+assert.ok(panel, 'session panel section registered')
+assert.equal(panel[0].id, 'agent-auto-memory-writes')
+assert.equal(panel[0].label(), '记忆写入')
+assert.equal(typeof panel[1], 'function', 'panel component')
 console.log('client tests passed')

@@ -1,0 +1,51 @@
+/**
+ * 离线单测：会话写入记录的路由与读取。会话面板靠它显示本会话的记忆写入。
+ * 运行：node test-writes-route.mjs
+ */
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'amem-writes-'))
+process.env.DSH_HOME = path.join(temp, 'dsh')
+const logs = path.join(process.env.DSH_HOME, 'logs')
+fs.mkdirSync(logs, { recursive: true })
+const audit = path.join(logs, 'agent-auto-memory-background.jsonl')
+
+const rows = [
+  { at: '2026-12-12T14:41:33.148Z', event: 'finished', sessionId: 's1', turn: 4, kind: 'routine', outcome: 'written', ms: 3435, model: { provider: 'p', model: 'm' }, actions: [{ topic: 'dsh-记忆机制.md', path: '.agents/topics/dsh-记忆机制.md', operation: 'update', bytes: 3035 }] },
+  { at: '2026-12-12T14:24:05.011Z', event: 'finished', sessionId: 's2', turn: 3, kind: 'routine', outcome: 'written', actions: [{ path: 'topics/x.md', operation: 'create', bytes: 12 }] },
+  { at: '2026-12-12T14:43:50.442Z', event: 'receipt-taken', sessionId: 's1', count: 3 },
+  { at: '2026-12-12T14:44:00.000Z', event: 'finished', sessionId: 's1', turn: 5, kind: 'routine', outcome: 'no-new', actions: [] },
+].map((row) => JSON.stringify(row)).join('\n') + '\n'
+fs.writeFileSync(audit, rows, 'utf8')
+
+const { readSessionWrites, writesHandler } = await import('./writes-route.mjs')
+
+const s1 = readSessionWrites('s1')
+assert.equal(s1.length, 1, 'only written jobs of this session')
+assert.equal(s1[0].turn, 4)
+assert.equal(s1[0].actions[0].topic, 'dsh-记忆机制.md')
+assert.equal(s1[0].actions[0].bytes, 3035)
+
+assert.equal(readSessionWrites('s2').length, 1, 'other session isolated')
+assert.equal(readSessionWrites('s2')[0].actions[0].operation, 'create')
+assert.deepEqual(readSessionWrites(''), [], 'empty id yields nothing')
+assert.deepEqual(readSessionWrites('unknown'), [], 'unknown id yields nothing')
+
+const body = { written: null }
+const res = {
+  writeHead(status, headers) { body.status = status; body.headers = headers },
+  end(text) { body.written = JSON.parse(text) },
+}
+writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?sessionId=s1' }, res)
+assert.equal(body.status, 200)
+assert.equal(body.headers['cache-control'], 'no-store')
+assert.equal(body.written.count, 1)
+assert.equal(body.written.records[0].actions[0].path, '.agents/topics/dsh-记忆机制.md')
+
+writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?sessionId=s9' }, res)
+assert.equal(body.written.count, 0, 'no records for an idle session')
+
+console.log('writes route tests passed')
