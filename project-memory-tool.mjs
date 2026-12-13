@@ -50,6 +50,14 @@ export function findProjectRoot(cwd, markers = DEFAULT_MARKERS, maxLevels = DEFA
   return { root: undefined, inspected }
 }
 
+/** Session identity for an audit record; the panel filters on it. */
+function auditScope(exec) {
+  const session = exec && exec.agent && exec.agent.session
+  return {
+    sessionId: session && typeof session.id === 'string' ? session.id : '',
+    ...(session && Number.isSafeInteger(session.turn) ? { turn: session.turn } : {}),
+  }
+}
 export function applyProjectMemoryTool(ctx, config = {}) {
   if (config.enabled === false) return
   const markers = Array.isArray(config.markers) && config.markers.length > 0 ? config.markers : DEFAULT_MARKERS
@@ -114,7 +122,7 @@ export function applyProjectMemoryTool(ctx, config = {}) {
       queue = current.then(() => undefined, () => undefined)
       const value = await current
       // A project write is a memory write too: the panel must show it.
-      auditToolWrite({ event: 'inline-write', tool: 'write_project_memory', path: value && value.path,
+      auditToolWrite({ event: 'inline-write', ...auditScope(exec), tool: 'write_project_memory', path: value && value.path,
         root: value && value.root, bytes: value && value.bytes, operation: value && value.operation })
       return value
     },

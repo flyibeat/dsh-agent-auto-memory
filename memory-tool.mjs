@@ -12,6 +12,15 @@ function agentsHome() {
   return resolve(configured && configured.trim() ? configured.trim() : resolve(homedir(), '.agents'))
 }
 
+/** Session identity for an audit record; the panel filters on it. */
+function auditScope(exec) {
+  const session = exec && exec.agent && exec.agent.session
+  return {
+    sessionId: session && typeof session.id === 'string' ? session.id : '',
+    ...(session && Number.isSafeInteger(session.turn) ? { turn: session.turn } : {}),
+  }
+}
+
 function queued(run) {
   const current = queue.then(run, run)
   queue = current.then(() => undefined, () => undefined)
@@ -61,7 +70,7 @@ export function applyMemoryTool(ctx, config = {}) {
       assertMainMemoryWriter(exec)
       const value = await queued(() => writeSharedMemory(agentsHome(), args))
       // The panel shows what the tools wrote, not only what the background writer wrote.
-      auditToolWrite({ event: 'inline-write', tool: 'write_shared_memory', path: value && value.path, bytes: value && value.bytes, operation: value && value.operation })
+      auditToolWrite({ event: 'inline-write', ...auditScope(exec), tool: 'write_shared_memory', path: value && value.path, bytes: value && value.bytes, operation: value && value.operation })
       return value
     },
     isConcurrencySafe: () => false,
@@ -107,7 +116,7 @@ export function applyMemoryTool(ctx, config = {}) {
     async execute(args, exec) {
       assertMainMemoryWriter(exec)
       const value = await queued(() => writeSharedMemoryPair(agentsHome(), args))
-      auditToolWrite({ event: 'inline-write', tool: 'write_shared_memory_pair',
+      auditToolWrite({ event: 'inline-write', ...auditScope(exec), tool: 'write_shared_memory_pair',
         path: (args && args.topic && args.topic.path) || (value && value.topic), bytes: value && value.bytes, operation: value && value.operation })
       return value
     },

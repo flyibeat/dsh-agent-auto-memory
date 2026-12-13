@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-auto-memory",
-  "version": "1.6.13-alpha.3",
+  "version": "1.6.13-alpha.4",
   "description": "Main-session-only memory checkpoints with a three-user-turn interval, guarded transactional writers, and session-scoped project-root grants.",
   "type": "module",
   "main": "root-entry.js",
@@ -67,6 +67,7 @@
     "tool-audit.mjs",
     "test-writes-route.mjs",
     "test-writes-projection.mjs",
+    "test-tool-audit.mjs",
     "test-receipt-delivery.mjs",
     "test-engines.mjs"
   ],
@@ -110,6 +111,6 @@
     "zod": "^4.6.6"
   },
   "scripts": {
-    "test": "node --test test-main-session.mjs test-offline.mjs && node test-compose.mjs && node test-client.mjs && node test-background.mjs && node test-background-e2e.mjs && node test-receipts-persist.mjs && node test-root.mjs && node test-writer.mjs && node test-project-writer.mjs && node test-workspace-grant.mjs && node test-integration.mjs && node test-writes-route.mjs && node test-writes-projection.mjs && node test-receipt-delivery.mjs && node test-engines.mjs"
+    "test": "node --test test-main-session.mjs test-offline.mjs && node test-compose.mjs && node test-client.mjs && node test-background.mjs && node test-background-e2e.mjs && node test-receipts-persist.mjs && node test-root.mjs && node test-writer.mjs && node test-project-writer.mjs && node test-workspace-grant.mjs && node test-integration.mjs && node test-writes-route.mjs && node test-writes-projection.mjs && node test-tool-audit.mjs && node test-receipt-delivery.mjs && node test-engines.mjs"
   }
 }
