@@ -85,7 +85,19 @@ export function readSessionWrites(sessionId, limit = MAX_RECORDS) {
     }
     if (row.event !== 'finished') continue
     const actions = Array.isArray(row.actions) ? row.actions.filter((one) => one && one.path) : []
-    if (!actions.length) continue
+    // A background check that concluded nothing was worth recording still ran: show it,
+    // otherwise a long session looks idle exactly when the check was working.
+    if (!actions.length) {
+      out.push({
+        at: String(row.at || ''),
+        turn: Number.isInteger(row.turn) ? row.turn : undefined,
+        kind: 'check',
+        outcome: String(row.outcome || ''),
+        check: String(row.outcome || ''),
+        actions: [],
+      })
+      continue
+    }
     out.push({
       at: String(row.at || ''),
       turn: Number.isInteger(row.turn) ? row.turn : undefined,

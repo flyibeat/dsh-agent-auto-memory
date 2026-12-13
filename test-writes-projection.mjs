@@ -106,6 +106,16 @@ test('a check-done record and an inline write both reach the panel', () => {
   writesStateSchema.parse(state)
 })
 
+test('a background check that wrote nothing still appears, as a check', () => {
+  fs.writeFileSync(audit, JSON.stringify({ at: '2026-12-13T06:00:00.000Z', event: 'finished', sessionId: SESSION,
+    turn: 9, kind: 'routine', outcome: 'no-new', actions: [], errors: [], ms: 900 }) + '\n', 'utf8')
+  const state = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
+  assert.equal(state.records.length, 1, 'a no-new check must not be dropped for having no actions')
+  assert.equal(state.records[0].kind, 'check')
+  assert.equal(state.records[0].outcome, 'no-new')
+  writesStateSchema.parse(state)
+})
+
 test('the wire view is the records array', () => {
   writeAudit([finished('2026-12-13T01:00:00.000Z', 3, [['topics/a.md', 'update', 100]])])
   const state = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
