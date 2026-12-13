@@ -2,6 +2,7 @@ import { homedir } from 'node:os'
 import { resolve } from 'node:path'
 import { writeSharedMemory, writeSharedMemoryPair } from './memory-store.mjs'
 import { assertMainMemoryWriter } from './memory-scope.mjs'
+import { auditToolWrite } from './tool-audit.mjs'
 
 export const inject = ['tools']
 let queue = Promise.resolve()
@@ -58,7 +59,10 @@ export function applyMemoryTool(ctx, config = {}) {
     },
     async execute(args, exec) {
       assertMainMemoryWriter(exec)
-      return queued(() => writeSharedMemory(agentsHome(), args))
+      const value = await queued(() => writeSharedMemory(agentsHome(), args))
+      // The panel shows what the tools wrote, not only what the background writer wrote.
+      auditToolWrite({ event: 'inline-write', tool: 'write_shared_memory', path: value && value.path, bytes: value && value.bytes, operation: value && value.operation })
+      return value
     },
     isConcurrencySafe: () => false,
   }))
@@ -102,7 +106,10 @@ export function applyMemoryTool(ctx, config = {}) {
     },
     async execute(args, exec) {
       assertMainMemoryWriter(exec)
-      return queued(() => writeSharedMemoryPair(agentsHome(), args))
+      const value = await queued(() => writeSharedMemoryPair(agentsHome(), args))
+      auditToolWrite({ event: 'inline-write', tool: 'write_shared_memory_pair',
+        path: (args && args.topic && args.topic.path) || (value && value.topic), bytes: value && value.bytes, operation: value && value.operation })
+      return value
     },
     isConcurrencySafe: () => false,
   }))

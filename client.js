@@ -176,16 +176,25 @@ window.__ModuleLoader__.load({
         return h("div", { style: { opacity: 0.7, fontSize: "12px" } }, "记忆记录读取失败：" + (state && state.error ? state.error : "未知错误"));
       }
       if (!rows.length) {
-        return h("div", { style: { opacity: 0.65, fontSize: "12px" } }, status === "ready" ? "本会话还没有后台记忆写入" : "读取中…");
+        return h("div", { style: { opacity: 0.65, fontSize: "12px" } }, status === "ready" ? "本会话还没有记忆记录" : "读取中…");
       }
       return h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
         rows.map(function (record, index) {
           var actions = Array.isArray(record.actions) ? record.actions : [];
           var shown = actions.slice(0, 3).map(actionLabel).join("、");
           var more = actions.length > 3 ? " 等 " + actions.length + " 个文件" : "";
+          // Three outcomes share this list: a write, a tool write, and a check that found nothing.
+          var body;
+          if (record.kind === "check") {
+            body = record.outcome === "no-new" ? "本轮无需记忆" : "已检查";
+          } else if (record.kind === "inline") {
+            body = "直接写入：" + shown;
+          } else {
+            body = shown + more;
+          }
           return h("div", { key: "amem-write-" + index, style: { fontSize: "12px", lineHeight: "1.5" } },
             h("div", { style: { opacity: 0.75 } }, (stampLabel(record.at) || "—") + (record.turn != null ? " · 第 " + record.turn + " 轮" : "")),
-            h("div", null, shown + more));
+            h("div", { style: record.kind === "check" ? { opacity: 0.65 } : null }, body));
         }));
     }
     var registeredEntry = null;

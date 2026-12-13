@@ -40,6 +40,10 @@ const recordSchema = z.object({
   ms: z.number().optional(),
   model: z.string().optional(),
   actions: z.array(actionSchema),
+  /** A check that concluded without a write, so the panel can say so. */
+  check: z.string().optional(),
+  /** A write made by a dedicated tool rather than the background writer. */
+  via: z.string().optional(),
 })
 
 export const writesStateSchema = z.object({

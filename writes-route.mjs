@@ -56,7 +56,34 @@ export function readSessionWrites(sessionId, limit = MAX_RECORDS) {
   for (let index = tail.length - 1; index >= 0 && out.length < want; index -= 1) {
     let row
     try { row = JSON.parse(tail[index]) } catch { continue }
-    if (!row || row.event !== 'finished' || row.sessionId !== sessionId) continue
+    if (!row || row.sessionId !== sessionId) continue
+    // A tool write: shown exactly like a background write, marked as inline.
+    if (row.event === 'inline-write') {
+      out.push({
+        at: String(row.at || ''),
+        kind: 'inline',
+        outcome: 'written',
+        via: String(row.tool || 'tool'),
+        actions: [{ topic: String(row.topic || row.path || ''), path: String(row.path || ''),
+          operation: row.operation === 'create' ? 'create' : 'update',
+          ...(Number.isFinite(row.bytes) ? { bytes: row.bytes } : {}),
+          ...(row.root ? { root: String(row.root) } : {}) }],
+      })
+      continue
+    }
+    // A check that concluded without a write, so a long session never looks idle.
+    if (row.event === 'check-done') {
+      out.push({
+        at: String(row.at || ''),
+        turn: Number.isInteger(row.turn) ? row.turn : undefined,
+        kind: 'check',
+        outcome: String(row.outcome || ''),
+        check: String(row.outcome || ''),
+        actions: [],
+      })
+      continue
+    }
+    if (row.event !== 'finished') continue
     const actions = Array.isArray(row.actions) ? row.actions.filter((one) => one && one.path) : []
     if (!actions.length) continue
     out.push({

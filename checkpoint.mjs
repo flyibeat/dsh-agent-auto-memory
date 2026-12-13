@@ -403,6 +403,8 @@ export async function applyCheckpoint(ctx, config = {}) {
   const reminded = new Set();
   const scheduledTurns = new Map();
   const agentHandles = new Map();
+  // One check-done audit line per (session, turn), so a reload cannot duplicate it.
+  const reported = new Set();
   // Receipts are delivered on turn/start, which can happen before any turn stops
   // in this process; register the handle at creation so the first turn is covered.
   ctx.on('agent/created', ({ agent }) => {
@@ -449,7 +451,20 @@ export async function applyCheckpoint(ctx, config = {}) {
       ctx.logger?.warn?.('[' + NS + '] turn-stopping check failed: ' + String(error));
     }
   });
+  // A finished check leaves a trace even when it concluded there was nothing to record.
   ctx.on('session/event', (session, event) => {
+    if (event && event.type === 'turn/end') {
+      try {
+        const state = handle.stateOf(session);
+        const key = session.id + '#' + state.turn;
+        if (state.turn >= 0 && !reported.has(key) && (state.wroteMemory || state.noNewMemory || (state.checking && state.checkReply))) {
+          reported.add(key);
+          while (reported.size > maxRemembered) reported.delete(reported.values().next().value);
+          const outcome = state.wroteMemory ? 'written' : state.noNewMemory ? 'no-new' : 'checked';
+          auditEvent({ event: 'check-done', sessionId: session.id, turn: state.turn, outcome });
+        }
+      } catch {}
+    }
     if (!event || event.type !== 'turn/start') return;
     // Nothing queued means nothing to deliver: stay silent instead of auditing a skip.
     if (!peekReceipts(session.id).length) return;

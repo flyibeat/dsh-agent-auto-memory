@@ -2,6 +2,7 @@ import { lstatSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { writeProjectMemory, revisionOf, validateProjectPath } from './project-memory-store.mjs'
 import { assertMainMemoryWriter } from './memory-scope.mjs'
+import { auditToolWrite } from './tool-audit.mjs'
 
 export const inject = ['tools']
 let queue = Promise.resolve()
@@ -111,7 +112,11 @@ export function applyProjectMemoryTool(ctx, config = {}) {
       }
       const current = queue.then(run, run)
       queue = current.then(() => undefined, () => undefined)
-      return current
+      const value = await current
+      // A project write is a memory write too: the panel must show it.
+      auditToolWrite({ event: 'inline-write', tool: 'write_project_memory', path: value && value.path,
+        root: value && value.root, bytes: value && value.bytes, operation: value && value.operation })
+      return value
     },
     isConcurrencySafe: () => false,
   })

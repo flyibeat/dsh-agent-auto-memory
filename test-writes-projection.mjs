@@ -91,6 +91,21 @@ test('a missing audit file yields an empty list, never a throw', () => {
   assert.deepEqual(state.records, [])
 })
 
+test('a check-done record and an inline write both reach the panel', () => {
+  fs.writeFileSync(audit, [
+    JSON.stringify({ at: '2026-12-13T05:00:00.000Z', event: 'check-done', sessionId: SESSION, turn: 7, outcome: 'no-new' }),
+    JSON.stringify({ at: '2026-12-13T05:01:00.000Z', event: 'inline-write', sessionId: SESSION, tool: 'write_shared_memory', path: 'topics/x.md', bytes: 42, operation: 'update' }),
+  ].join('\n') + '\n', 'utf8')
+  const state = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
+  assert.equal(state.records.length, 2)
+  // Newest first: the inline write is later than the check.
+  assert.equal(state.records[0].kind, 'inline')
+  assert.equal(state.records[0].via, 'write_shared_memory')
+  assert.equal(state.records[1].kind, 'check')
+  assert.equal(state.records[1].outcome, 'no-new')
+  writesStateSchema.parse(state)
+})
+
 test('the wire view is the records array', () => {
   writeAudit([finished('2026-12-13T01:00:00.000Z', 3, [['topics/a.md', 'update', 100]])])
   const state = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
