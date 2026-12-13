@@ -26,7 +26,7 @@ const def = createWritesDefinition({})
 test('the key is stable and the definition is well formed', () => {
   assert.equal(WRITES_KEY, 'agentAutoMemoryWrites')
   assert.equal(def.key, WRITES_KEY)
-  assert.equal(def.stateVersion, 1)
+  assert.equal(def.stateVersion, 2, 'invalidate legacy cached outcomes')
   assert.equal(typeof def.apply, 'function')
   assert.ok(def.wire && typeof def.wire.view === 'function')
 })
@@ -93,7 +93,7 @@ test('a missing audit file yields an empty list, never a throw', () => {
 
 test('a check-done record and an inline write both reach the panel', () => {
   fs.writeFileSync(audit, [
-    JSON.stringify({ at: '2026-12-13T05:00:00.000Z', event: 'check-done', sessionId: SESSION, turn: 7, outcome: 'no-new' }),
+    JSON.stringify({ at: '2026-12-13T05:00:00.000Z', event: 'check-done', sessionId: SESSION, turn: 7, outcome: 'no-new', decision: 'inline-check' }),
     JSON.stringify({ at: '2026-12-13T05:01:00.000Z', event: 'inline-write', sessionId: SESSION, tool: 'write_shared_memory', path: 'topics/x.md', bytes: 42, operation: 'update' }),
   ].join('\n') + '\n', 'utf8')
   const state = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
@@ -108,7 +108,8 @@ test('a check-done record and an inline write both reach the panel', () => {
 
 test('a background check that wrote nothing still appears, as a check', () => {
   fs.writeFileSync(audit, JSON.stringify({ at: '2026-12-13T06:00:00.000Z', event: 'finished', sessionId: SESSION,
-    turn: 9, kind: 'routine', outcome: 'no-new', actions: [], errors: [], ms: 900 }) + '\n', 'utf8')
+    turn: 9, kind: 'routine', outcome: 'no-new', decision: 'model-skip', transcriptChars: 50, promptHash: 'fixture',
+    actions: [], errors: [], ms: 900 }) + '\n', 'utf8')
   const state = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
   assert.equal(state.records.length, 1, 'a no-new check must not be dropped for having no actions')
   assert.equal(state.records[0].kind, 'check')

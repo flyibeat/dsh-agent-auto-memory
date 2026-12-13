@@ -117,7 +117,8 @@ export function applyMemoryTool(ctx, config = {}) {
       assertMainMemoryWriter(exec)
       const value = await queued(() => writeSharedMemoryPair(agentsHome(), args))
       auditToolWrite({ event: 'inline-write', ...auditScope(exec), tool: 'write_shared_memory_pair',
-        path: (args && args.topic && args.topic.path) || (value && value.topic), bytes: value && value.bytes, operation: value && value.operation })
+        path: value.topic.path,
+        actions: [value.topic, value.index].map(({ path, operation, bytes }) => ({ path, operation, bytes })) })
       return value
     },
     isConcurrencySafe: () => false,

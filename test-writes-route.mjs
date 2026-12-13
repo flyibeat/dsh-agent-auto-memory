@@ -15,13 +15,13 @@ const audit = path.join(logs, 'agent-auto-memory-background.jsonl')
 
 const rows = [
   { at: '2026-12-12T14:41:33.148Z', event: 'finished', sessionId: 's1', turn: 4, kind: 'routine', outcome: 'written', ms: 3435, model: { provider: 'p', model: 'm' }, actions: [{ topic: 'dsh-记忆机制.md', path: '.agents/topics/dsh-记忆机制.md', operation: 'update', bytes: 3035 }] },
-  { at: '2026-12-12T14:24:05.011Z', event: 'finished', sessionId: 's2', turn: 3, kind: 'routine', outcome: 'written', actions: [{ path: 'topics/x.md', operation: 'create', bytes: 12 }] },
+  { at: '2026-12-12T14:42:05.011Z', event: 'finished', sessionId: 's2', turn: 3, kind: 'routine', outcome: 'written', actions: [{ path: 'topics/x.md', operation: 'create', bytes: 12 }] },
   { at: '2026-12-12T14:43:50.442Z', event: 'receipt-taken', sessionId: 's1', count: 3 },
-  { at: '2026-12-12T14:44:00.000Z', event: 'finished', sessionId: 's1', turn: 5, kind: 'routine', outcome: 'no-new', actions: [] },
+  { at: '2026-12-12T14:44:00.000Z', event: 'finished', sessionId: 's1', turn: 5, kind: 'routine', outcome: 'no-new', decision: 'model-skip', promptHash: 'fixture', transcriptChars: 7, actions: [] },
 ].map((row) => JSON.stringify(row)).join('\n') + '\n'
 fs.writeFileSync(audit, rows, 'utf8')
 
-const { readSessionWrites, readAllWrites, writesHandler } = await import('./writes-route.mjs')
+const { readSessionWrites, readAllWrites, readWritesPage, writesHandler } = await import('./writes-route.mjs')
 
 const s1 = readSessionWrites('s1')
 // Two records: the turn-4 write and the turn-5 check that concluded nothing to record.
@@ -60,7 +60,7 @@ assert.equal(body.written.count, 0, 'no records for an idle session')
 // The plugin page's list: every Session, newest first, each record naming its Session.
 const all = readAllWrites(30)
 assert.equal(all.length, 3, 'the two writes and the no-new check across both Sessions')
-assert.equal(all[0].at >= all[1].at, true, 'newest first')
+assert.deepEqual(all.map(r => r.turn), [5, 3, 4], 'newest first across all returned rows')
 assert.equal(all.every((row) => typeof row.sessionId === 'string' && row.sessionId), true, 'each record names its Session')
 assert.equal(all.some((row) => row.sessionId === 's2'), true, 'records from another Session are included')
 
@@ -68,5 +68,41 @@ assert.equal(all.some((row) => row.sessionId === 's2'), true, 'records from anot
 writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?all=1&limit=30' }, res)
 assert.equal(body.written.scope, 'all')
 assert.equal(body.written.count, 3)
+assert.equal(body.written.nextBefore, null)
+
+// Reclassify the old false positives without rewriting the audit.
+const outcomes = [
+  { outcome: 'no-new', reason: 'empty-transcript', transcriptChars: 0 },
+  { outcome: 'no-new', errors: ['write failed'] },
+  { outcome: 'no-new', transcriptChars: 50, promptHash: 'fixture' },
+  { outcome: 'no-new', transcriptChars: 50, promptHash: 'fixture', reason: '' },
+  { outcome: 'partial', errors: ['second write failed'], actions: [{ path: 'topics/committed.md', operation: 'create' }] },
+].map((r, turn) => ({ event: 'finished', sessionId: 'outcomes', actions: [], turn, ...r }))
+fs.appendFileSync(audit, outcomes.map(r => JSON.stringify(r)).join('\n') + '\n')
+assert.deepEqual(readSessionWrites('outcomes').map(r => r.outcome), ['partial', 'no-new', 'unverified', 'error', 'skipped'])
+assert.equal(readSessionWrites('outcomes').at(-1).reasonCode, 'empty-transcript')
+
+// The exact old test fingerprint is filtered; other Session IDs and the same path stay valid.
+const legacy = { event: 'inline-write', tool: 'write_project_memory', sessionId: 'main',
+  root: path.join(temp, 'amem-project-dummy'), path: '.agents/topics/工具写.md', bytes: 7, operation: 'create' }
+const history = [legacy, { ...legacy, sessionId: 'im:legitimate' },
+  ...Array.from({ length: 65 }, (_, i) => ({ event: 'inline-write', sessionId: 'p', path: 'topics/t' + i + '.md', turn: i }))]
+fs.writeFileSync(audit, history.map(r => JSON.stringify(r)).join('\n') + '\n')
+writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?all=1' }, res)
+const first = body.written
+assert.equal(first.count, 30)
+assert.deepEqual(first.records.map(r => r.turn), Array.from({ length: 30 }, (_, i) => 64 - i))
+const nextBefore = first.nextBefore
+assert.ok(Number.isSafeInteger(nextBefore))
+fs.appendFileSync(audit, JSON.stringify({ event: 'inline-write', sessionId: 'p', path: 'topics/live.md', turn: 65 }) + '\n')
+writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?all=1&before=' + nextBefore }, res)
+const second = body.written
+assert.deepEqual(second.records.map(r => r.turn), Array.from({ length: 30 }, (_, i) => 34 - i), 'append did not move the cursor')
+const third = readWritesPage(30, second.nextBefore)
+assert.deepEqual(third.records.map(r => r.turn ?? r.sessionId), [4, 3, 2, 1, 0, 'im:legitimate'])
+assert.equal(third.nextBefore, null)
+assert.ok(fs.readFileSync(audit, 'utf8').includes('amem-project-dummy'), 'do not delete the original audit rows')
+writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?all=1&before=0', }, res)
+assert.equal(body.status, 400)
 
 console.log('writes route tests passed')

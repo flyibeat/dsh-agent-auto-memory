@@ -274,6 +274,13 @@ function clearCycle(state) {
   return { ...state, userTurns: 0, pendingSignal: false };
 }
 
+function inlineCheckOutcome(state, event) {
+  if (!state?.checking || state.turn !== event.data?.turn || event.data.reason?.kind !== 'completed') return undefined;
+  if (state.failedTargets.length) return 'error';
+  if (!state.checkReply || state.pendingCalls.length || (!state.wroteMemory && !state.noNewMemory)) return 'incomplete';
+  return state.wroteMemory ? 'written' : 'no-new';
+}
+
 function memoryTarget(name, args) {
   // Native tool/call stores JSON text; PTC dispatch may carry parsed arguments.
   if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = null; } }
@@ -316,7 +323,7 @@ function observeResult(state, id, isError) {
 export function createCheckpointDefinition(config = {}) {
   const options = checkpointOptions(config);
   // Invalidate cached folds when configurable observation semantics change.
-  const signature = JSON.stringify([2, options.mode, config.triggerWords ?? null, options.detectSuspicious]);
+  const signature = JSON.stringify([3, options.mode, config.triggerWords ?? null, options.detectSuspicious]);
   const stateVersion = Number.parseInt(createHash('sha256').update(signature).digest('hex').slice(0, 7), 16);
   return {
     key: NS, stateVersion, stateSchema, init: initialState,
@@ -362,18 +369,18 @@ export function createCheckpointDefinition(config = {}) {
           return observeResult(next, data?.subCallId, data?.isError === true);
         }
         case 'assistant/message': {
+          if (!state.checking) return state;
           const message = data?.message || data;
           const text = messageText(message).trim();
           if (!text || data?.interrupted || message?.content?.some?.((block) => block?.type === 'tool-call')) return state;
           const noNewMemory = /^本轮无新记忆[。.!！]?$/.test(text);
-          if (!state.checking && !noNewMemory) return state;
-          return { ...state, checkReply: state.checkReply || state.checking,
-            noNewMemory: state.noNewMemory || noNewMemory };
+          return { ...state, checkReply: true, noNewMemory };
         }
-        case 'turn/end':
-          if (data?.turn === state.turn && data?.reason?.kind === 'completed' &&
-              ((state.checking && state.checkReply) || state.noNewMemory)) return clearCycle(state);
+        case 'turn/end': {
+          const outcome = inlineCheckOutcome(state, event);
+          if (outcome === 'written' || outcome === 'no-new') return clearCycle(state);
           return state;
+        }
         default: return state;
       }
     },
@@ -453,15 +460,15 @@ export async function applyCheckpoint(ctx, config = {}) {
   });
   // A finished check leaves a trace even when it concluded there was nothing to record.
   ctx.on('session/event', (session, event) => {
-    if (event && event.type === 'turn/end') {
+    if (event?.type === 'turn/end' && isMainMemorySession(session)) {
       try {
         const state = handle.stateOf(session);
-        const key = session.id + '#' + state.turn;
-        if (state.turn >= 0 && !reported.has(key) && (state.wroteMemory || state.noNewMemory || (state.checking && state.checkReply))) {
+        const outcome = inlineCheckOutcome(state, event);
+        const key = session.id + '#' + event.data?.turn;
+        if (outcome && !reported.has(key)) {
           reported.add(key);
           while (reported.size > maxRemembered) reported.delete(reported.values().next().value);
-          const outcome = state.wroteMemory ? 'written' : state.noNewMemory ? 'no-new' : 'checked';
-          auditEvent({ event: 'check-done', sessionId: session.id, turn: state.turn, outcome });
+          auditEvent({ event: 'check-done', sessionId: session.id, turn: state.turn, outcome, decision: 'inline-check' });
         }
       } catch {}
     }

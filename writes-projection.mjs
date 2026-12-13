@@ -42,6 +42,7 @@ const recordSchema = z.object({
   actions: z.array(actionSchema),
   /** A check that concluded without a write, so the panel can say so. */
   check: z.string().optional(),
+  reasonCode: z.string().optional(),
   /** A write made by a dedicated tool rather than the background writer. */
   via: z.string().optional(),
 })
@@ -55,8 +56,7 @@ export const writesStateSchema = z.object({
 /** Identity of one result set: any change here is worth one publish. */
 function signatureOf(records) {
   if (!records.length) return '0'
-  const parts = records.map((row) => [row.at, row.turn ?? '', row.outcome, row.actions.length].join('|'))
-  return records.length + ':' + parts.join(',')
+  return JSON.stringify(records)
 }
 
 /**
@@ -69,7 +69,7 @@ export function createWritesDefinition(config = {}) {
     ? Math.min(config.maxRecords, 30) : 30
   return {
     key: WRITES_KEY,
-    stateVersion: 1,
+    stateVersion: 2,
     stateSchema: writesStateSchema,
     init: (header) => ({ sessionId: String((header && header.id) || ''), signature: '', records: [] }),
     apply(state, event) {

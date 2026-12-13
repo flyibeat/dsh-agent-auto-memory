@@ -51,6 +51,16 @@ const projectRows = rows().filter((row) => row.event === 'inline-write' && row.t
 assert.equal(projectRows.length, 1, 'the project write is recorded too')
 assert.equal(projectRows[0].sessionId, 'session-audit')
 
+const pair = sharedTools.get('write_shared_memory_pair')
+await pair.execute({
+  topic: { path: 'topics/pair.md', content: '# pair\n', expectedRevision: 'absent' },
+  index: { path: 'AGENTS.md', content: '# index\n', expectedRevision: 'absent' },
+}, exec)
+const { readSessionWrites } = await import('./writes-route.mjs')
+const record = readSessionWrites(session.id).find(r => r.via === 'write_shared_memory_pair')
+assert.deepEqual(record.actions.map(a => a.path), ['topics/pair.md', 'AGENTS.md'])
+assert.ok(record.actions.every(a => a.operation === 'create' && a.bytes > 0))
+
 test('an audit record never carries memory contents', () => {
   for (const row of rows()) {
     assert.equal(Object.hasOwn(row, 'content'), false, 'contents stay out of the audit')

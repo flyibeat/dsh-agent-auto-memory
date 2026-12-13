@@ -24,7 +24,7 @@ let activeRunner = null
 export function backgroundRunner() { return activeRunner }
 
 const NS = 'agent-auto-memory-background'
-const BUILD = 'bg-2026-12-12-fix3'
+const BUILD = 'bg-checkpoint-window-v1'
 
 import { receiptEnabled } from './settings-state.mjs'
 
@@ -85,7 +85,7 @@ export function auditEvent(record) { audit(record) }
 /** Compact, human-readable summary of one job's writes for the plugin card. */
 export function summarizeActions(actions) {
   const parts = (Array.isArray(actions) ? actions : [])
-    .filter((action) => action && action.changed !== false)
+    .filter(isWrittenAction)
     .slice(0, 3)
     .map((action) => {
       const name = action.path || action.topic || 'memory'
@@ -124,7 +124,7 @@ function queueReceipts(sessionId, actions) {
   const list = receiptsBySession.get(sessionId) || []
   const at = Date.now()
   for (const action of actions) {
-    if (action.changed === false) continue
+    if (!isWrittenAction(action)) continue
     list.push({ path: action.path, operation: action.operation, bytes: action.bytes, at })
   }
   if (list.length > RECEIPT_MAX_PER_SESSION) list.splice(0, list.length - RECEIPT_MAX_PER_SESSION)
@@ -134,6 +134,7 @@ function queueReceipts(sessionId, actions) {
 }
 const DEFAULT_MAX_CHARS = 6000
 const DEFAULT_MAX_ENTRIES = 4
+const SESSION_READ_PAGE = 256
 
 const FALLBACK_PROMPT = [
   '你是自动记忆后台写入器。只输出一个 JSON 对象，不要解释、不要代码围栏。',
@@ -155,11 +156,15 @@ function agentsHome() {
   return path.resolve(value && value.trim() ? value.trim() : path.join(os.homedir(), '.agents'))
 }
 
+function auditFile() {
+  return path.join(dshHome(), 'logs', 'agent-auto-memory-background.jsonl')
+}
+
 function audit(line) {
   try {
-    const dir = path.join(dshHome(), 'logs')
-    fs.mkdirSync(dir, { recursive: true })
-    fs.appendFileSync(path.join(dir, 'agent-auto-memory-background.jsonl'), JSON.stringify({ at: new Date().toISOString(), ns: NS, ...line }) + '\n', 'utf8')
+    const file = auditFile()
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), ns: NS, ...line }) + '\n', 'utf8')
   } catch {
     /* Audit must never break a turn. */
   }
@@ -184,6 +189,116 @@ function hasToolCall(message) {
   return blocks.some((block) => block && block.type === 'tool-call')
 }
 
+export function isWrittenAction(action) {
+  return Boolean(action && typeof action.path === 'string' && action.path && action.changed !== false && !action.error && !action.dryRun)
+}
+
+function hasModelInput(row) {
+  return Number.isSafeInteger(row.transcriptChars) && row.transcriptChars > 0 && typeof row.promptHash === 'string' && row.promptHash.length > 0
+}
+
+/** Older reports have evidence only when the model received material and returned an explicit skip. */
+export function isConfirmedNoNew(row) {
+  return row.outcome === 'no-new' && !row.errors?.length && hasModelInput(row) &&
+    (row.decision === 'model-skip' || (row.decision === undefined && typeof row.reason === 'string' && row.reason !== 'empty-transcript'))
+}
+
+function isCompletedReport(row) {
+  return !row.errors?.length && (isConfirmedNoNew(row) ||
+    (hasModelInput(row) && row.outcome === 'written' && Array.isArray(row.actions) && row.actions.some(isWrittenAction)) ||
+    (hasModelInput(row) && row.outcome === 'unchanged' && row.decision === 'model-entries'))
+}
+
+/**
+ * Only completed background checks advance the cursor. Service reloads read it
+ * back from the existing audit; older proven checks have a turn but no seq.
+ * An unverified old success must not be treated as an absent checkpoint.
+ */
+async function previousCheckpoint(sessionId) {
+  const text = await readTextIfPresent(auditFile())
+  if (!text) return undefined
+  const lines = text.split('\n')
+  let previous
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    let row
+    try { row = JSON.parse(lines[index]) } catch { continue }
+    if (!row || row.sessionId !== sessionId || row.event !== 'finished' || !Number.isSafeInteger(row.turn)) continue
+    if (isCompletedReport(row)) {
+      const through = row.checkedThrough
+      if (Number.isSafeInteger(through) && through >= 0) return { turn: row.turn, through }
+      if (!previous && row.decision === undefined) previous = { turn: row.turn }
+    } else if (!previous && row.decision === undefined && !row.errors?.length &&
+      ((row.outcome === 'no-new' && row.reason !== 'empty-transcript') || row.outcome === 'written')) {
+      previous = { unverified: true }
+    }
+  }
+  return previous
+}
+
+async function readWindowPage(session, from, to) {
+  const events = await session.readEvents(from, to)
+  if (!Array.isArray(events) || events.length !== to - from || events.some((event, index) => event?.seq !== from + index)) {
+    throw new Error('incomplete session event range')
+  }
+  return events
+}
+
+function completedTurnEnd(event, turn) {
+  return event?.type === 'turn/end' && event.data?.turn === turn && event.data.reason?.kind === 'completed'
+}
+
+async function legacyCut(session, turn, ownFrom, before) {
+  for (let to = before; to > ownFrom;) {
+    const from = Math.max(ownFrom, to - SESSION_READ_PAGE)
+    const events = await readWindowPage(session, from, to)
+    for (let index = events.length - 1; index >= 0; index -= 1) {
+      if (completedTurnEnd(events[index], turn)) return events[index].seq
+    }
+    to = from
+  }
+}
+
+/** Read owned, committed events up to the exact triggering turn/end. */
+async function collectTranscript(job, end, maxChars) {
+  const session = job.session
+  if (!completedTurnEnd(end, job.turn)) return { reasonCode: 'turn-incomplete' }
+  const ownFrom = session.inheritedEventCount ?? (session.header.isSeeded ? undefined : 0)
+  if (typeof session.readEvents !== 'function' || !Number.isSafeInteger(ownFrom) || ownFrom < 0 ||
+      !Number.isSafeInteger(end.seq) || end.seq < ownFrom) return { reasonCode: 'range-unavailable' }
+  const previous = await previousCheckpoint(session.id)
+  if (previous?.unverified) return { reasonCode: 'checkpoint-unverified' }
+  let from = ownFrom
+  if (previous) {
+    const through = previous.through ?? await legacyCut(session, previous.turn, ownFrom, end.seq + 1)
+    if (!Number.isSafeInteger(through) || through < ownFrom) return { reasonCode: 'checkpoint-unverified' }
+    const [boundary] = await readWindowPage(session, through, through + 1)
+    if (!completedTurnEnd(boundary, previous.turn)) return { reasonCode: 'checkpoint-unverified' }
+    if (through >= end.seq) return { reasonCode: 'already-checked' }
+    from = through + 1
+  }
+  const lines = []
+  let chars = 0
+  for (let start = from; start <= end.seq;) {
+    const to = Math.min(start + SESSION_READ_PAGE, end.seq + 1)
+    for (const { type, data } of await readWindowPage(session, start, to)) {
+      const message = data?.message || data
+      let role
+      if (type === 'user/message' && message?.source?.kind === 'user') role = '用户'
+      if (type === 'assistant/message' && !data?.interrupted && !hasToolCall(message)) role = '助手'
+      if (!role) continue
+      const text = messageText(message)
+      if (!text) continue
+      const line = role + '：' + text
+      chars += (lines.length ? 1 : 0) + line.length
+      // Never send only the newest tail and then claim the whole window was checked.
+      if (chars > maxChars) return { reasonCode: 'over-budget' }
+      lines.push(line)
+    }
+    start = to
+  }
+  return chars ? { from, text: lines.join('\n') } : { reasonCode: 'empty-transcript' }
+}
+
 /** Strip a Markdown fence around a JSON object. */
 function unfence(text) {
   const trimmed = String(text || '').trim()
@@ -202,10 +317,10 @@ export function parseDecision(text) {
   } catch (error) {
     throw new Error('后台模型返回的不是合法 JSON：' + String(error && error.message))
   }
-  if (!value || typeof value !== 'object') throw new Error('后台模型返回结构不合法')
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('后台模型返回结构不合法')
   if (value.skip === true) return { skip: true, reason: String(value.reason || '') }
-  const entries = Array.isArray(value.entries) ? value.entries : []
-  return { skip: false, entries }
+  if (!Array.isArray(value.entries) || !value.entries.length) throw new Error('后台模型未明确跳过，也未提供可写入条目')
+  return { skip: false, entries: value.entries }
 }
 
 /** Validate one model-proposed entry into a write plan. */
@@ -257,9 +372,10 @@ async function applyEntry(plan, context, options) {
     const result = await writeProjectMemory(root, { path: relTopic, content: composed.text, expectedRevision })
     if (index && index.changed) {
       const indexRevision = rootRevision === 'absent' ? 'absent' : rootRevision
-      await writeProjectMemory(root, { path: 'AGENTS.md', content: index.text, expectedRevision: indexRevision })
+      const indexResult = await writeProjectMemory(root, { path: 'AGENTS.md', content: index.text, expectedRevision: indexRevision })
+      return { topic: plan.topic, ...result, indexChanged: true, index: indexResult }
     }
-    return { topic: plan.topic, ...result, indexChanged: Boolean(index && index.changed) }
+    return { topic: plan.topic, ...result, indexChanged: false }
   }
   if (index && index.changed) {
     const pair = await writeSharedMemoryPair(agentsHome(), {
@@ -288,9 +404,8 @@ export function createBackgroundRunner(ctx, config = {}) {
       : undefined,
     dryRun: config.dryRun === true,
   }
-  const buffers = new Map()
   const pending = new Map()
-  const inFlight = new Set()
+  const inFlight = new Map()
 
   function keyOf(sessionId, turn) { return sessionId + '#' + turn }
 
@@ -302,11 +417,7 @@ export function createBackgroundRunner(ctx, config = {}) {
     return true
   }
 
-  async function collectDecision(job) {
-    const buffer = buffers.get(job.session.id)
-    if (!buffer || (!buffer.user.length && !buffer.assistant.length)) return { decision: { skip: true, reason: 'empty-transcript' }, promptHash: '', fallback: false, model: job.model, transcriptChars: 0 }
-    const transcript = (buffer.user.map((text) => '用户：' + text).join('\n') + '\n' + buffer.assistant.map((text) => '助手：' + text).join('\n')).trim()
-    const sliced = transcript.length > options.maxChars ? transcript.slice(-options.maxChars) : transcript
+  async function collectDecision(job, transcript) {
     const prompts = await readTextIfPresent(options.promptPath)
     const promptBody = prompts && prompts.length ? prompts : FALLBACK_PROMPT
     const promptHash = createHash('sha256').update(promptBody, 'utf8').digest('hex').slice(0, 16)
@@ -315,7 +426,8 @@ export function createBackgroundRunner(ctx, config = {}) {
     const rows = parseIndexRows(rootText).map((row) => ({ topic: row.path, label: row.label, keywords: row.keywords }))
     const model = options.fixedModel || job.model
     if (!model || !model.provider || !model.model) throw new Error('no-model-selection')
-    const payload = '会话材料：\n' + sliced + '\n\n现有主题索引：\n' + JSON.stringify(rows) + '\n\n按系统提示输出 JSON。'
+    const payload = '会话材料：\n' + transcript + '\n\n现有主题索引：\n' + JSON.stringify(rows)
+      + '\n\n按系统提示输出 JSON，至多 ' + options.maxEntries + ' 项。'
     const chunks = []
     for await (const chunk of ctx.llm.stream({
       provider: model.provider,
@@ -329,7 +441,7 @@ export function createBackgroundRunner(ctx, config = {}) {
     }
     const text = chunks.join('')
     const decision = parseDecision(text)
-    return { decision, promptHash, fallback, model, transcriptChars: sliced.length }
+    return { decision, promptHash, fallback, model }
   }
 
   async function recordLastWrite(report) {
@@ -347,24 +459,35 @@ export function createBackgroundRunner(ctx, config = {}) {
     }
   }
 
-  async function runJob(job) {
-    const key = keyOf(job.session.id, job.turn)
-    if (inFlight.has(key)) return
-    inFlight.add(key)
+  async function runJob(job, end) {
     const started = Date.now()
     const report = { event: 'finished', sessionId: job.session.id, turn: job.turn, kind: job.kind, actions: [], errors: [] }
     try {
       if (!isMainMemorySession(job.session)) throw new Error('subagent-session-denied')
-      const collected = await collectDecision(job)
+      const transcript = await collectTranscript(job, end, options.maxChars)
+      if (transcript.reasonCode) {
+        report.outcome = 'skipped'
+        report.reasonCode = transcript.reasonCode
+        return
+      }
+      report.checkedFrom = transcript.from
+      report.transcriptChars = transcript.text.length
+      const collected = await collectDecision(job, transcript.text)
       report.model = collected.model
       report.promptHash = collected.promptHash
       report.fallback = collected.fallback
-      report.transcriptChars = collected.transcriptChars
       if (collected.decision.skip) {
+        report.decision = 'model-skip'
         report.outcome = 'no-new'
         report.reason = collected.decision.reason || ''
       } else {
-        const plans = collected.decision.entries.slice(0, options.maxEntries).map(planEntry)
+        report.decision = 'model-entries'
+        if (collected.decision.entries.length > options.maxEntries) {
+          report.outcome = 'skipped'
+          report.reasonCode = 'entry-limit'
+          return
+        }
+        const plans = collected.decision.entries.map(planEntry)
         for (const plan of plans) {
           try {
             const result = await applyEntry(plan, { cwd: job.cwd, when: job.when }, options)
@@ -374,57 +497,46 @@ export function createBackgroundRunner(ctx, config = {}) {
             report.errors.push(String(error && error.message))
           }
         }
-        report.outcome = report.actions.some((action) => action.changed !== false) ? 'written' : 'no-new'
+        const wrote = report.actions.some(isWrittenAction)
+        report.outcome = report.errors.length ? (wrote ? 'partial' : 'error')
+          : options.dryRun ? 'dry-run' : wrote ? 'written' : 'unchanged'
       }
+      // The audit is the durable cursor. Do not promote an empty, trimmed, failed, or previewed window.
+      if (!options.dryRun && isCompletedReport(report)) report.checkedThrough = end.seq
     } catch (error) {
-      report.outcome = 'error'
+      report.outcome = report.actions.some(isWrittenAction) ? 'partial' : 'error'
       report.errors.push(String(error && error.message))
       ctx.logger?.warn?.('[' + NS + '] job failed: ' + String(error))
     } finally {
       const deliveryOn = options.receipt !== 'none' && receiptEnabled()
-      if (report.outcome === 'written' && deliveryOn) queueReceipts(report.sessionId, report.actions)
+      const written = report.actions.filter(isWrittenAction)
+      if (written.length && deliveryOn) queueReceipts(report.sessionId, written)
       report.receipt = deliveryOn
-      if (report.outcome === 'written') { try { await recordLastWrite(report) } catch (error) {} }
+      if (written.length) { try { await recordLastWrite(report) } catch {} }
       report.ms = Date.now() - started
       audit(report)
-      inFlight.delete(key)
     }
   }
 
   ctx.on('session/event', (session, event) => {
-    if (!session || !session.id || !event) return
-    if (event.type === 'turn/start') {
-      buffers.set(session.id, { turn: event.data && event.data.turn, user: [], assistant: [] })
-      return
-    }
-    if (event.type === 'user/message') {
-      const buffer = buffers.get(session.id)
-      const message = (event.data && event.data.message) || event.data
-      if (!buffer || !message || !message.source || message.source.kind !== 'user') return
-      const text = messageText(message)
-      if (text) buffer.user.push(text)
-      return
-    }
-    if (event.type === 'assistant/message') {
-      const buffer = buffers.get(session.id)
-      const message = (event.data && event.data.message) || event.data
-      if (!buffer || !message || hasToolCall(message)) return
-      const text = messageText(message)
-      if (text) buffer.assistant.push(text)
-      return
-    }
-    if (event.type === 'turn/end') {
-      const turn = event.data && event.data.turn
-      const job = pending.get(keyOf(session.id, turn))
-      if (!job) return
-      pending.delete(keyOf(session.id, turn))
-      void runJob(job)
-    }
+    if (!session?.id || event?.type !== 'turn/end') return
+    const key = keyOf(session.id, event.data?.turn)
+    const job = pending.get(key)
+    if (!job) return
+    pending.delete(key)
+    // Jobs for different Sessions can overlap; a Session must settle its prior cursor first.
+    const previous = inFlight.get(session.id) || Promise.resolve()
+    const running = previous.then(() => runJob(job, event)).catch((error) => {
+      ctx.logger?.warn?.('[' + NS + '] job finalization failed: ' + String(error))
+    })
+    inFlight.set(session.id, running)
+    void running.finally(() => {
+      if (inFlight.get(session.id) === running) inFlight.delete(session.id)
+    })
   })
 
   ctx.on('session/disposed', (session) => {
     if (!session || !session.id) return
-    buffers.delete(session.id)
     for (const key of Array.from(pending.keys())) if (key.startsWith(session.id + '#')) pending.delete(key)
   })
 

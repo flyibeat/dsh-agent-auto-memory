@@ -1,18 +1,20 @@
 /**
- * Browser route: the memory writes this plugin recorded for one Session.
+ * Read a Session summary or a page of the local plugin history.
  *
- * The Session panel reads it to show what the background writer put on disk,
- * so the records stay readable even when the next turn never arrives. Source of
- * truth is the audit log the background component already appends to.
+ * Both surfaces read the same audit; only the plugin page asks for all Sessions.
  */
 import fs from 'node:fs'
-import { auditEvent } from './background.mjs'
+import { auditEvent, isConfirmedNoNew, isWrittenAction } from './background.mjs'
 import os from 'node:os'
 import path from 'node:path'
 
 export const ROUTE = '/plugins/dsh-agent-auto-memory/writes'
 export const MAX_RECORDS = 30
 export const MAX_AUDIT_LINES = 4000
+const SKIP_CODES = new Set([
+  'empty-transcript', 'turn-incomplete', 'range-unavailable', 'checkpoint-unverified',
+  'over-budget', 'entry-limit', 'already-checked',
+])
 
 function dshHome() {
   const value = process.env.DSH_HOME
@@ -36,32 +38,41 @@ function actionRow(action) {
 }
 
 /**
- * Records of every Session, newest first, for the plugin page's full list.
- * The page is a local surface: it reads this route directly, without the panel's
- * projection, so a reverse-proxied page is out of scope by design.
- * @param limit - Maximum records returned.
- * @returns records; an unreadable audit file yields none, never a throw.
+ * The cursor is an exclusive physical line offset. Appending live records
+ * cannot shift an already opened page or make the next page repeat its rows.
  */
 export function readAllWrites(limit = MAX_RECORDS) {
+  return readWritesPage(limit).records
+}
+
+function isLegacyFixture(row) {
+  return row.sessionId === 'main' && row.event === 'inline-write' && row.tool === 'write_project_memory' &&
+    row.path === '.agents/topics/工具写.md' && row.bytes === 7 && row.operation === 'create' &&
+    typeof row.root === 'string' && /(?:^|[\\/])amem-project-[a-z0-9]+$/i.test(row.root)
+}
+
+export function readWritesPage(limit = MAX_RECORDS, before = undefined) {
   const want = Math.max(1, Math.min(Number.isInteger(limit) ? limit : MAX_RECORDS, MAX_RECORDS))
   let text
   try {
     text = fs.readFileSync(auditFile(), 'utf8')
-  } catch {
-    return []
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { records: [], nextBefore: null }
+    throw error
   }
-  const lines = text.split('\n').filter(Boolean)
-  const tail = lines.length > MAX_AUDIT_LINES ? lines.slice(-MAX_AUDIT_LINES) : lines
+  const lines = text.split('\n')
+  const cut = Number.isSafeInteger(before) && before > 0 ? Math.min(before, lines.length) : lines.length
   const out = []
-  for (let index = tail.length - 1; index >= 0 && out.length < want; index -= 1) {
+  for (let index = cut - 1; index >= 0; index -= 1) {
     let row
-    try { row = JSON.parse(tail[index]) } catch { continue }
-    if (!row || typeof row.sessionId !== 'string' || !row.sessionId) continue
+    try { row = JSON.parse(lines[index]) } catch { continue }
+    if (!row || typeof row.sessionId !== 'string' || !row.sessionId.trim() || isLegacyFixture(row)) continue
     const record = toRecord(row)
     if (record === undefined) continue
+    if (out.length === want) return { records: out, nextBefore: index + 1 }
     out.push({ ...record, sessionId: row.sessionId })
   }
-  return out
+  return { records: out, nextBefore: null }
 }
 
 /**
@@ -72,47 +83,45 @@ export function readAllWrites(limit = MAX_RECORDS) {
  */
 function toRecord(row) {
   if (!row || typeof row !== 'object') return undefined
+  const common = { at: String(row.at || ''), ...(Number.isSafeInteger(row.turn) ? { turn: row.turn } : {}) }
   if (row.event === 'inline-write') {
+    const actions = Array.isArray(row.actions) ? row.actions.filter(isWrittenAction) : [row].filter(isWrittenAction)
+    if (!actions.length) return undefined
     return {
-      at: String(row.at || ''),
+      ...common,
       kind: 'inline',
       outcome: 'written',
       via: String(row.tool || 'tool'),
-      actions: [{ topic: String(row.topic || row.path || ''), path: String(row.path || ''),
-        operation: row.operation === 'create' ? 'create' : 'update',
-        ...(Number.isFinite(row.bytes) ? { bytes: row.bytes } : {}),
-        ...(row.root ? { root: String(row.root) } : {}) }],
+      actions: actions.map((action) => actionRow({ ...action, topic: action.topic || action.path })),
     }
   }
   if (row.event === 'check-done') {
+    // Older inline rows did not prove the reply belonged to a real check.
+    const outcome = row.outcome === 'no-new' && row.decision !== 'inline-check' ? 'unverified' : String(row.outcome || '')
     return {
-      at: String(row.at || ''),
-      turn: Number.isInteger(row.turn) ? row.turn : undefined,
+      ...common,
       kind: 'check',
-      outcome: String(row.outcome || ''),
-      check: String(row.outcome || ''),
+      outcome,
+      check: outcome,
       actions: [],
     }
   }
   if (row.event !== 'finished') return undefined
-  const actions = Array.isArray(row.actions) ? row.actions.filter((one) => one && one.path) : []
-  // A background check that concluded nothing was worth recording still ran: show it,
-  // otherwise a long session looks idle exactly when the check was working.
-  if (!actions.length) {
-    return {
-      at: String(row.at || ''),
-      turn: Number.isInteger(row.turn) ? row.turn : undefined,
-      kind: 'check',
-      outcome: String(row.outcome || ''),
-      check: String(row.outcome || ''),
-      actions: [],
-    }
-  }
+  const writes = Array.isArray(row.actions) ? row.actions.filter(isWrittenAction) : []
+  const actions = writes.flatMap((action) => isWrittenAction(action.index) ? [action, action.index] : [action])
+  let outcome = String(row.outcome || '')
+  let reasonCode = SKIP_CODES.has(row.reasonCode) ? row.reasonCode : undefined
+  if (row.errors?.length) outcome = actions.length ? 'partial' : 'error'
+  else if (outcome === 'no-new' && !isConfirmedNoNew(row)) {
+    if (row.reason === 'empty-transcript') { outcome = 'skipped'; reasonCode = 'empty-transcript' }
+    else outcome = 'unverified'
+  } else if (outcome === 'written' && !actions.length) outcome = 'unverified'
   return {
-    at: String(row.at || ''),
-    turn: Number.isInteger(row.turn) ? row.turn : undefined,
-    kind: String(row.kind || ''),
-    outcome: String(row.outcome || ''),
+    ...common,
+    kind: actions.length ? String(row.kind || 'background') : 'check',
+    outcome,
+    ...(!actions.length ? { check: outcome } : {}),
+    ...(reasonCode ? { reasonCode } : {}),
     ...(Number.isFinite(row.ms) ? { ms: row.ms } : {}),
     ...(row.model && row.model.model ? { model: String(row.model.model) } : {}),
     actions: actions.map(actionRow),
@@ -170,8 +179,14 @@ export function writesHandler(req, res) {
     const size = Number.isInteger(limit) ? limit : MAX_RECORDS
     // The plugin page asks for every Session; the panel asks for its own.
     if (url.searchParams.get('all') === '1') {
-      const records = readAllWrites(size)
-      sendJson(res, 200, { scope: 'all', count: records.length, records })
+      const cursor = url.searchParams.get('before')
+      const before = cursor === null ? undefined : Number(cursor)
+      if (cursor !== null && (!/^[1-9]\d*$/.test(cursor) || !Number.isSafeInteger(before))) {
+        sendJson(res, 400, { error: 'invalid-history-cursor' })
+        return
+      }
+      const page = readWritesPage(size, before)
+      sendJson(res, 200, { scope: 'all', count: page.records.length, ...page })
       return
     }
     if (sessionId) announce(sessionId)

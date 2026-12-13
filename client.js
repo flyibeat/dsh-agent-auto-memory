@@ -102,13 +102,41 @@ window.__ModuleLoader__.load({
       return (Math.round(bytes / 102.4) / 10) + " KB";
     }
 
-    function actionLabel(action) {
+    function actionLabel(action, detailed) {
       var name = String(action.path || action.topic || "memory");
       var parts = name.split("/");
-      var short = parts[parts.length - 1] || name;
+      var short = detailed ? name : parts[parts.length - 1] || name;
       var op = action.operation === "create" ? "新建" : "更新";
       var size = sizeLabel(action.bytes);
       return short + "（" + op + (size ? "，" + size : "") + "）";
+    }
+
+    function describe(record, detailed) {
+      var actions = Array.isArray(record.actions) ? record.actions : [];
+      var names = (detailed ? actions : actions.slice(0, 3)).map(function (action) { return actionLabel(action, detailed); }).join("、");
+      if (!detailed && actions.length > 3) names += " 等 " + actions.length + " 个文件";
+      if (record.kind === "inline") return "直接写入：" + names;
+      if (record.outcome === "partial") return "部分写入，其余失败：" + names;
+      if (record.outcome === "error") return "记忆检查或写入失败";
+      if (record.outcome === "no-new") return "本轮无需记忆";
+      if (record.outcome === "unchanged") return "已检查，已有记录无需重复写入";
+      if (record.outcome === "unverified") return "旧记录，无法确认检查结果";
+      if (record.outcome === "dry-run") return "仅预演，未写入";
+      if (record.outcome === "incomplete") return "记忆检查未完成";
+      if (record.outcome === "skipped") {
+        switch (record.reasonCode) {
+          case "empty-transcript": return "未检查：没有可用的对话材料";
+          case "turn-incomplete": return "未检查：会话轮次未完成";
+          case "range-unavailable": return "未检查：无法读取完整对话范围";
+          case "checkpoint-unverified": return "未检查：无法确认上一次检查点";
+          case "over-budget": return "未检查：对话材料超过长度上限";
+          case "entry-limit": return "检查未完成：候选条目超过上限";
+          case "already-checked": return "未重复检查：本轮已覆盖";
+          default: return "未检查";
+        }
+      }
+      if (names) return names;
+      return record.outcome === "written" ? "已检查并写入" : "已检查";
     }
 
     var PROBE_PATH = "plugins/dsh-agent-auto-memory/panel-probe";
@@ -181,28 +209,14 @@ window.__ModuleLoader__.load({
         return h("div", { style: { opacity: 0.65, fontSize: "12px" } }, status === "ready" ? "本会话还没有记忆记录" : "读取中…");
       }
       var shownRows = rows.slice(0, PANEL_LIMIT);
-      var hidden = rows.length - shownRows.length;
       return h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
         shownRows.map(function (record, index) {
-          var actions = Array.isArray(record.actions) ? record.actions : [];
-          var shown = actions.slice(0, 3).map(actionLabel).join("、");
-          var more = actions.length > 3 ? " 等 " + actions.length + " 个文件" : "";
-          // Three outcomes share this list: a write, a tool write, and a check that found nothing.
-          var body;
-          if (record.kind === "check") {
-            body = record.outcome === "no-new" ? "本轮无需记忆" : "已检查";
-          } else if (record.kind === "inline") {
-            body = "直接写入：" + shown;
-          } else {
-            body = shown + more;
-          }
           return h("div", { key: "amem-write-" + index, style: { fontSize: "12px", lineHeight: "1.5" } },
             h("div", { style: { opacity: 0.75 } }, (stampLabel(record.at) || "—") + (record.turn != null ? " · 第 " + record.turn + " 轮" : "")),
-            h("div", { style: record.kind === "check" ? { opacity: 0.65 } : null }, body));
+            h("div", { style: record.kind === "check" ? { opacity: 0.75 } : null }, describe(record, false)));
         }),
-        // The rest lives on the plugin page: the panel stays a glance.
-        hidden > 0
-          ? h("div", { style: { opacity: 0.6, fontSize: "12px" } }, "另有 " + hidden + " 条，详见插件页「自动记忆」")
+        rows.length > PANEL_LIMIT
+          ? h("div", { style: { opacity: 0.7, fontSize: "12px" } }, "仅显示最近三条，更多见插件页「自动记忆」")
           : null);
     }
     // The plugin page shows the full history; it reads the local route directly and
@@ -210,62 +224,66 @@ window.__ModuleLoader__.load({
     var DETAIL_SECTION = "plugins.detail.section";
     var DETAIL_LIMIT = 30;
 
-    function detailUrl() {
+    function detailUrl(before) {
       var base = typeof document !== "undefined" && document.baseURI ? document.baseURI : "http://localhost/";
       try {
         var url = new URL(WRITES_PATH, base);
         url.searchParams.set("all", "1");
         url.searchParams.set("limit", String(DETAIL_LIMIT));
+        if (before !== null) url.searchParams.set("before", String(before));
         return url.pathname + url.search;
       } catch (e) {
-        return "/" + WRITES_PATH + "?all=1&limit=" + DETAIL_LIMIT;
+        return "/" + WRITES_PATH + "?all=1&limit=" + DETAIL_LIMIT + (before === null ? "" : "&before=" + before);
       }
-    }
-
-    function describe(record) {
-      var actions = Array.isArray(record.actions) ? record.actions : [];
-      if (record.kind === "check") return record.outcome === "no-new" ? "本轮无需记忆" : "已检查";
-      var names = actions.slice(0, 3).map(actionLabel).join("、");
-      var rest = actions.length > 3 ? " 等 " + actions.length + " 个文件" : "";
-      return (record.kind === "inline" ? "直接写入：" : "") + names + rest;
     }
 
     function WritesHistory(props) {
       var subject = props.subject;
-      // The subject is a discriminated union: a bundle page, one row's page, or an official item.
-      var name = subject && subject.pkg && typeof subject.pkg.name === "string" ? subject.pkg.name : undefined;
-      var box = react.useState({ status: "idle", records: [], error: "" });
+      return subject && subject.pkg && subject.pkg.name === BUNDLE ? h(HistoryPages) : null;
+    }
+
+    function HistoryPages() {
+      var navigation = react.useState([null]);
+      var trail = navigation[0];
+      var setTrail = navigation[1];
+      var before = trail[trail.length - 1];
+      var attempts = react.useState(0);
+      var attempt = attempts[0];
+      var setAttempt = attempts[1];
+      var box = react.useState(null);
       var state = box[0];
       var setState = box[1];
       react.useEffect(function () {
-        if (name !== BUNDLE) return undefined;
         var stopped = false;
-        fetch(detailUrl(), { cache: "no-store" })
+        var controller = new AbortController();
+        fetch(detailUrl(before), { cache: "no-store", signal: controller.signal })
           .then(function (response) {
             if (!response.ok) throw new Error("HTTP " + response.status);
             return response.json();
           })
           .then(function (body) {
             if (stopped) return;
-            var records = body && Array.isArray(body.records) ? body.records : [];
-            setState({ status: "ready", records: records, error: "" });
+            if (!body || body.scope !== "all" || !Array.isArray(body.records)) throw new Error("返回格式不正确");
+            var next = Number.isSafeInteger(body.nextBefore) && body.nextBefore > 0 && (before === null || body.nextBefore < before) ? body.nextBefore : null;
+            setState({ before: before, attempt: attempt, records: body.records, next: next });
           })
           .catch(function (error) {
             if (stopped) return;
-            setState({ status: "failed", records: [], error: String(error && error.message ? error.message : error) });
+            setState({ before: before, attempt: attempt, error: String(error && error.message ? error.message : error) });
           });
-        return function () { stopped = true; };
-      }, [name]);
-      if (name !== BUNDLE) return null;
-      var rows = state.records || [];
+        return function () { stopped = true; controller.abort(); };
+      }, [before, attempt]);
+      var result = state && state.before === before && state.attempt === attempt ? state : null;
+      var rows = result && result.records ? result.records : [];
       return h("section", { style: { display: "flex", flexDirection: "column", gap: "6px", marginTop: "12px" } },
-        h("h4", { style: { margin: 0, fontSize: "13px" } }, "记忆写入记录（最近 " + DETAIL_LIMIT + " 条）"),
-        state.status === "failed"
-          ? h("div", { style: { opacity: 0.7, fontSize: "12px" } }, "读取失败：" + state.error + "（本页需要桌面窗口或回环访问）")
-          : state.status !== "ready"
-            ? h("div", { style: { opacity: 0.65, fontSize: "12px" } }, "读取中…")
+        h("h4", { style: { margin: 0, fontSize: "13px" } }, "记忆写入记录"),
+        h("div", { role: "status", style: { opacity: 0.75, fontSize: "12px" } }, "全部会话 · 第 " + trail.length + " 页" + (!result ? " · 读取中…" : result.error ? "" : " · 本页 " + rows.length + " 条")),
+        result && result.error
+          ? h("div", { role: "alert", style: { fontSize: "12px" } }, "读取失败：" + result.error + "。请在已登录的本机桌面窗口查看。")
+          : !result
+            ? null
             : rows.length === 0
-              ? h("div", { style: { opacity: 0.65, fontSize: "12px" } }, "还没有任何记忆写入记录")
+              ? h("div", { style: { opacity: 0.75, fontSize: "12px" } }, trail.length === 1 ? "还没有记忆记录" : "本页没有记录")
               : h("div", { style: { display: "flex", flexDirection: "column", gap: "4px" } },
                   rows.map(function (record, index) {
                     return h("div", { key: "amem-detail-" + index, style: { fontSize: "12px", lineHeight: "1.5" } },
@@ -273,8 +291,14 @@ window.__ModuleLoader__.load({
                         (stampLabel(record.at) || "—")
                         + (record.turn != null ? " · 第 " + record.turn + " 轮" : "")
                         + (record.sessionId ? " · " + String(record.sessionId).slice(0, 20) : "")),
-                      h("div", { style: record.kind === "check" ? { opacity: 0.65 } : null }, describe(record)));
-                  })));
+                      h("div", { style: { overflowWrap: "anywhere" } }, describe(record, true)));
+                  })),
+        h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
+          h("button", { type: "button", disabled: trail.length < 2, onClick: function () { setTrail(function (old) { return old.length > 1 ? old.slice(0, -1) : old; }); } }, "上一页"),
+          h("button", { type: "button", disabled: !result || !result.next, onClick: function () {
+            if (result && result.next) setTrail(function (old) { return old[old.length - 1] === before ? old.concat(result.next) : old; });
+          } }, "下一页（更早）"),
+          result && result.error ? h("button", { type: "button", onClick: function () { setAttempt(function (n) { return n + 1; }); } }, "重试") : null));
     }
 
     var registeredEntry = null;

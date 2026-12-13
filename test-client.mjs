@@ -13,7 +13,7 @@ const ctx = {
   slots: {
     spec: (n) => (n === 'plugins.bundle.config' ? {} : undefined),
     register: (s, c) => { registered.push([s, c]); return () => {} },
-    inject: (n, fn) => (n === 'conversation.session.panel.section' ? fn() : () => {}),
+    inject: (n, fn) => (['conversation.session.panel.section', 'plugins.detail.section'].includes(n) ? fn() : () => {}),
   },
   configForms: { get: () => form, describe: () => ({ getSnapshot: () => ({ view: { namespaces: [] } }) }) },
 }
@@ -32,4 +32,8 @@ const rendered = panel[1]({ sessionId: 'session-smoke' })
 assert.ok(rendered === null || typeof rendered === 'object', 'section renders without a session-less throw')
 const empty = panel[1]({})
 assert.equal(empty, null, 'section renders nothing without a session')
+const history = registered.find(([slot]) => slot.name === 'plugins.detail.section')
+assert.equal(history[0].id, 'agent-auto-memory-writes-history')
+assert.equal(history[1]({ subject: { kind: 'bundle', pkg: { name: 'unrelated-plugin' } } }), null)
+assert.equal(typeof history[1]({ subject: { kind: 'bundle', pkg: { name: 'dsh-agent-auto-memory' } } }).t, 'function')
 console.log('client tests passed')

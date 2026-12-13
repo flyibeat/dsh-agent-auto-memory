@@ -104,6 +104,8 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 
 把 checkpoint 的 `delivery` 设为 `background` 后，它在 `agent/turn-stopping` 只**调度**，真正的写盘由 background 组件在轮末之后独立跑（读转录 → 调模型 → 写盘），不占交付路径。
 
+**检查范围**：通过宿主读取已提交的会话事件，首次从本会话自有历史起点读，之后从上一个已核实的检查截止点之后读到触发轮末。不读普通分叉继承的历史，不向模型发送工具结果。完成后把截止点留在原有审计中，重载也能接续；旧版有可核实的完成记录时，只以其对应的轮末为起点，不宣称补查了旧版此前遗漏的内容。无法核实历史边界、材料为空或超出上限、写入失败时，不推进检查点。只有模型明确返回 `skip` 才显示「本轮无需记忆」。
+
 | 组件 | 配置项 | 说明 |
 |---|---|---|
 | checkpoint | `delivery` | `inline`（**默认**，在提醒轮里直接写）／`background`（轮末之后独立跑，需 background 行在位；不在位时自动退回 inline） |
@@ -111,20 +113,20 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 | background | `receipt` | `next-turn`（默认）／`none` |
 | background | `promptPath` | 抽取提示词路径，默认 `$DSH_HOME/skills/agent-auto-memory/references/background-extract-prompt.md` |
 | background | `model` | `{ provider, model }` 固定抽取模型；不填走当前会话模型 |
-| background | `maxTranscriptChars` / `maxEntries` | 转录截断长度与单轮最多写入条目数（上限 8） |
+| background | `maxTranscriptChars` / `maxEntries` | 单次完整转录的字数和候选条目上限（条目最多 8）；超限不截断、不算完成 |
 | background | `dryRun` | 只跑抽取与判定，不落盘 |
 
 **回执**：写盘成功后动作会排进回执队列（落盘 `$DSH_HOME/logs/agent-auto-memory-receipts.json`，24 小时过期），下一次 `turn/start` 时以一条 user 消息注入，让模型在回答开头一句话告知。两个已知边界：投递必须发生在 `turn/start` 那次 append **返回之后**（append 边界内注入会被拒、异常被吞而回执已从队列删除）；插件升级后的第一个 `turn/start` 句柄尚未登记，会记一条 `receipt-skip no-agent` 并保留队列，晚一轮再投，不会丢。
 
-**会话面板**：客户端注册 `conversation.session.panel.section` 一项「记忆写入」，数据来自宿主投影 `agentAutoMemoryWrites`（读同一份审计日志，按会话过滤 `finished` 的 `actions[]`）。
+**会话面板**：「记忆写入」从 `agentAutoMemoryWrites` 读取本会话最近三条。**插件详情页**走已鉴权的本机路由，可逐页查看各会话的记录及其文件清单。插件详情页不承诺反代兼容，旧测试行只在读取端过滤，原审计不改。
 
-为什么是投影而不是路由：投影由宿主计算后经**页面已认证的那条连接**推送，没有第二次凭据校验，所以经反代域名访问同样能显示——这与内置「环境」「上下文」小节的做法一致。早期版本用的是 `auth: required` 的自建路由 `/plugins/dsh-agent-auto-memory/writes`，那条路由独立校验凭据，反代下必然 401。
+会话面板用投影：宿主经**页面已认证的那条连接**推送，不再单独请求路由。`/plugins/dsh-agent-auto-memory/writes` 仍需 `auth: required`，详情页不会放宽鉴权。
 
 投影没有「手动发布」接口，只由会话事件驱动，而后台写盘不往会话日志追加事件，所以折叠在 `turn/start` 与 `turn/end` 重读审计文件，用签名比对：签名没变就返回同一个状态引用，不产生任何发布。路由保留作回退——宿主没有 `sessionProjections` 时面板仍走它。
 
 **怎么验证**（不用截图）：审计文件 `$DSH_HOME/logs/agent-auto-memory-background.jsonl` 里
 
-- `scheduled → receipt-queued → finished` 三段齐全，才算真写；`finished.actions[].revision` 可与磁盘逐文件对账；
+- `scheduled` 只证明调度。真写以 `finished.actions[]` 里有成功落盘的文件为证，`revision` 可与磁盘逐文件对账；回执关闭时不会有 `receipt-queued`。
 - `receipt-injected` 表示回执确实注入到了下一轮；只有 `receipt-skip` 说明被跳过（`no-agent` 会在下一轮重试）；
 - `projection-registered` 表示面板数据源已注册；有它之后仍出现新的 `panel-fetch`，说明客户端退回走了路由；
 - `panel-fetch` / `panel-request` / `panel-probe` 只属于路由回退路径，用于把 401 归因到凭据、围栏还是 provider。
