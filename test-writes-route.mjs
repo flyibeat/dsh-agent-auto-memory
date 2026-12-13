@@ -24,10 +24,18 @@ fs.writeFileSync(audit, rows, 'utf8')
 const { readSessionWrites, writesHandler } = await import('./writes-route.mjs')
 
 const s1 = readSessionWrites('s1')
-assert.equal(s1.length, 1, 'only written jobs of this session')
-assert.equal(s1[0].turn, 4)
-assert.equal(s1[0].actions[0].topic, 'dsh-记忆机制.md')
-assert.equal(s1[0].actions[0].bytes, 3035)
+// Two records: the turn-4 write and the turn-5 check that concluded nothing to record.
+// The check used to be filtered out for having no actions, which made a working check
+// indistinguishable from a session that never checked at all.
+assert.equal(s1.length, 2, 'the write and the no-new check of this session')
+const written = s1.find((row) => row.kind !== 'check')
+const checked = s1.find((row) => row.kind === 'check')
+assert.equal(written.turn, 4)
+assert.equal(written.actions[0].topic, 'dsh-记忆机制.md')
+assert.equal(written.actions[0].bytes, 3035)
+assert.equal(checked.turn, 5)
+assert.equal(checked.outcome, 'no-new')
+assert.deepEqual(checked.actions, [])
 
 assert.equal(readSessionWrites('s2').length, 1, 'other session isolated')
 assert.equal(readSessionWrites('s2')[0].actions[0].operation, 'create')
@@ -42,8 +50,9 @@ const res = {
 writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?sessionId=s1' }, res)
 assert.equal(body.status, 200)
 assert.equal(body.headers['cache-control'], 'no-store')
-assert.equal(body.written.count, 1)
-assert.equal(body.written.records[0].actions[0].path, '.agents/topics/dsh-记忆机制.md')
+assert.equal(body.written.count, 2, 'the write and the no-new check')
+const servedWrite = body.written.records.find((row) => row.kind !== 'check')
+assert.equal(servedWrite.actions[0].path, '.agents/topics/dsh-记忆机制.md')
 
 writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?sessionId=s9' }, res)
 assert.equal(body.written.count, 0, 'no records for an idle session')
