@@ -19,7 +19,7 @@ Bundle 安装六个 Cordis 插件行，可在插件管理器分别启停：
 | `agent-auto-memory-checkpoint` | 在 `agent/turn-stopping` 仅主会话按用户轮次间隔检查是否可能漏写记忆，或是否用命令通道直写了记忆文件，必要时 steer 提醒 | 开 |
 | `agent-auto-memory-writer` | 注册 `write_shared_memory` 与 `write_shared_memory_pair`，只写共享 Agent 记忆根 | 开 |
 | `agent-auto-memory-project-writer` | 注册 `write_project_memory`，写会话所属项目的 `AGENTS.md` 与 `.agents/topics/` | 开 |
-| `agent-auto-memory-background` | 轮末之后独立跑后台写盘（不占交付路径），并注册会话面板路由 `/plugins/dsh-agent-auto-memory/writes` 供「记忆写入」小节读取 | 开 |
+| `agent-auto-memory-background` | 轮末之后独立跑后台写盘（不占交付路径），并注册会话面板的「记忆写入」投影 `agentAutoMemoryWrites`（附自建路由作回退） | 开 |
 | `agent-auto-memory-workspace-grant` | 按会话授权项目根，让文件工具可写项目内其它文件 | 开 |
 
 也可在 profile patch 中按 ID 设置 `disabled: true`，互不影响。
@@ -116,13 +116,18 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 
 **回执**：写盘成功后动作会排进回执队列（落盘 `$DSH_HOME/logs/agent-auto-memory-receipts.json`，24 小时过期），下一次 `turn/start` 时以一条 user 消息注入，让模型在回答开头一句话告知。两个已知边界：投递必须发生在 `turn/start` 那次 append **返回之后**（append 边界内注入会被拒、异常被吞而回执已从队列删除）；插件升级后的第一个 `turn/start` 句柄尚未登记，会记一条 `receipt-skip no-agent` 并保留队列，晚一轮再投，不会丢。
 
-**会话面板**：客户端注册 `conversation.session.panel.section` 一项「记忆写入」，数据来自宿主路由 `/plugins/dsh-agent-auto-memory/writes?sessionId=`（读同一份审计日志，按会话过滤 `finished` 的 `actions[]`）。该路由是 `auth: required`：**本机桌面窗口可用，经反代域名访问会 401**（浏览器侧没有桌面凭据）。这是已知边界，不是写盘失败——写盘是否发生要看审计。
+**会话面板**：客户端注册 `conversation.session.panel.section` 一项「记忆写入」，数据来自宿主投影 `agentAutoMemoryWrites`（读同一份审计日志，按会话过滤 `finished` 的 `actions[]`）。
+
+为什么是投影而不是路由：投影由宿主计算后经**页面已认证的那条连接**推送，没有第二次凭据校验，所以经反代域名访问同样能显示——这与内置「环境」「上下文」小节的做法一致。早期版本用的是 `auth: required` 的自建路由 `/plugins/dsh-agent-auto-memory/writes`，那条路由独立校验凭据，反代下必然 401。
+
+投影没有「手动发布」接口，只由会话事件驱动，而后台写盘不往会话日志追加事件，所以折叠在 `turn/start` 与 `turn/end` 重读审计文件，用签名比对：签名没变就返回同一个状态引用，不产生任何发布。路由保留作回退——宿主没有 `sessionProjections` 时面板仍走它。
 
 **怎么验证**（不用截图）：审计文件 `$DSH_HOME/logs/agent-auto-memory-background.jsonl` 里
 
 - `scheduled → receipt-queued → finished` 三段齐全，才算真写；`finished.actions[].revision` 可与磁盘逐文件对账；
 - `receipt-injected` 表示回执确实注入到了下一轮；只有 `receipt-skip` 说明被跳过（`no-agent` 会在下一轮重试）；
-- `panel-fetch` 表示面板确实拉过数据；`panel-request` / `panel-probe` 用于把 401 归因到凭据、围栏还是 provider。
+- `projection-registered` 表示面板数据源已注册；有它之后仍出现新的 `panel-fetch`，说明客户端退回走了路由；
+- `panel-fetch` / `panel-request` / `panel-probe` 只属于路由回退路径，用于把 401 归因到凭据、围栏还是 provider。
 
 ## 配置
 
