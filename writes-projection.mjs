@@ -1,0 +1,109 @@
+/**
+ * Session projection: the memory writes this plugin recorded for one Session.
+ *
+ * The Session panel used to fetch these from an `auth: 'required'` browser
+ * route, which a page served through a reverse proxy could not satisfy: the
+ * route verified a credential of its own, independent of the page's session.
+ * A projection has no second check to fail — the Host computes the value and
+ * pushes it over the connection the page already authenticated — so the same
+ * records reach the panel under any authority.
+ *
+ * A projection is a pure fold over committed events and offers no imperative
+ * publish. The background writer appends nothing to the log, so the fold
+ * re-reads the audit file at the turn boundaries instead, which is when those
+ * writes land: a cheap stat decides whether anything changed, and an unchanged
+ * signature returns the same state reference so nothing is published.
+ */
+import { z } from 'zod'
+import { readSessionWrites } from './writes-route.mjs'
+
+/** Projection key the client reads. */
+export const WRITES_KEY = 'agentAutoMemoryWrites'
+
+/** Events whose arrival can follow a finished background write. */
+const REFRESH_EVENTS = new Set(['turn/start', 'turn/end'])
+
+const actionSchema = z.object({
+  topic: z.string(),
+  path: z.string(),
+  operation: z.enum(['create', 'update']),
+  bytes: z.number().optional(),
+  root: z.string().optional(),
+})
+
+const recordSchema = z.object({
+  at: z.string(),
+  turn: z.number().optional(),
+  kind: z.string(),
+  outcome: z.string(),
+  ms: z.number().optional(),
+  model: z.string().optional(),
+  actions: z.array(actionSchema),
+})
+
+export const writesStateSchema = z.object({
+  sessionId: z.string(),
+  signature: z.string(),
+  records: z.array(recordSchema),
+})
+
+/** Identity of one result set: any change here is worth one publish. */
+function signatureOf(records) {
+  if (!records.length) return '0'
+  const parts = records.map((row) => [row.at, row.turn ?? '', row.outcome, row.actions.length].join('|'))
+  return records.length + ':' + parts.join(',')
+}
+
+/**
+ * The writes projection for one plugin instance.
+ * @param config - `maxRecords` caps how many turns the panel keeps.
+ * @returns the definition to register with `ctx.sessionProjections`.
+ */
+export function createWritesDefinition(config = {}) {
+  const max = Number.isInteger(config.maxRecords) && config.maxRecords > 0
+    ? Math.min(config.maxRecords, 30) : 30
+  return {
+    key: WRITES_KEY,
+    stateVersion: 1,
+    stateSchema: writesStateSchema,
+    init: (header) => ({ sessionId: String((header && header.id) || ''), signature: '', records: [] }),
+    apply(state, event) {
+      if (!state.sessionId || !event || !REFRESH_EVENTS.has(event.type)) return state
+      const records = readSessionWrites(state.sessionId, max)
+      const signature = signatureOf(records)
+      // The same reference means zero downstream work: nothing is published.
+      if (signature === state.signature) return state
+      return { ...state, signature, records }
+    },
+    wire: { viewSchema: z.array(recordSchema), view: (state) => state.records },
+  }
+}
+
+/**
+ * Register the projection on a Host that offers it. Optional on purpose: a profile
+ * without `sessionProjections` keeps the browser route and stays usable.
+ * @param ctx - plugin context.
+ * @param config - projection options.
+ * @returns the registration once it settles, or undefined when the capability is absent.
+ */
+export function applyWritesProjection(ctx, config = {}) {
+  if (!ctx || typeof ctx.inject !== 'function') return Promise.resolve(undefined)
+  return new Promise((resolve) => {
+    try {
+      ctx.inject(['sessionProjections'], async (scope) => {
+        try {
+          const registry = scope.get('sessionProjections')
+          if (!registry || typeof registry.register !== 'function') return resolve(undefined)
+          const handle = await registry.register(createWritesDefinition(config))
+          // The registration belongs to this fiber; release it with the row.
+          if (typeof scope.effect === 'function') scope.effect(() => () => handle.dispose(), 'auto-memory writes projection')
+          resolve(handle)
+        } catch (error) {
+          resolve(undefined)
+        }
+      })
+    } catch (error) {
+      resolve(undefined)
+    }
+  })
+}

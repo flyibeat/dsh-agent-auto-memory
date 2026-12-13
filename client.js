@@ -124,13 +124,28 @@ window.__ModuleLoader__.load({
       } catch (e) {}
     }
 
+    // A projection carries no credential check of its own, so it reaches a page served
+    // through any authority. The route stays as the fallback for a Host without projections.
+    var WRITES_KEY = "agentAutoMemoryWrites";
+
+    function projectedRecords(props) {
+      if (typeof props.useProjection !== "function") return undefined;
+      try { return props.useProjection(WRITES_KEY); } catch (e) { return undefined; }
+    }
+
     function WritesSection(props) {
       var sessionId = props.sessionId;
+      var projected = projectedRecords(props);
       var box = react.useState({ status: "idle", records: [], error: "" });
       var state = box[0];
       var setState = box[1];
       react.useEffect(function () {
         if (!sessionId) return undefined;
+        // A projection value is pushed by the Host; reading it needs no request at all.
+        if (Array.isArray(projected)) {
+          setState({ status: "ready", records: projected, error: "" });
+          return undefined;
+        }
         var stopped = false;
         var load = function () {
           fetch(writesUrl(sessionId), { cache: "no-store" })
@@ -153,7 +168,7 @@ window.__ModuleLoader__.load({
         load();
         var timer = setInterval(load, 8000);
         return function () { stopped = true; clearInterval(timer); };
-      }, [sessionId]);
+      }, [sessionId, projected]);
       if (!sessionId) return null;
       var rows = state && Array.isArray(state.records) ? state.records : [];
       var status = state && state.status ? state.status : "idle";

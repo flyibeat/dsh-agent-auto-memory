@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+// The projection reads the audit log from DSH_HOME; point it at a temporary home first.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'amem-projection-'))
+process.env.DSH_HOME = home
+fs.mkdirSync(path.join(home, 'logs'), { recursive: true })
+
+const { createWritesDefinition, WRITES_KEY, writesStateSchema } = await import('./writes-projection.mjs')
+
+const audit = path.join(home, 'logs', 'agent-auto-memory-background.jsonl')
+const SESSION = 'session-a'
+
+function finished(at, turn, files) {
+  return JSON.stringify({ at, event: 'finished', sessionId: SESSION, turn, kind: 'routine', outcome: 'written',
+    actions: files.map(([p, op, bytes]) => ({ path: p, topic: p, operation: op, bytes })) })
+}
+
+function writeAudit(lines) { fs.writeFileSync(audit, lines.join('\n') + '\n', 'utf8') }
+
+const header = { id: SESSION }
+const def = createWritesDefinition({})
+
+test('the key is stable and the definition is well formed', () => {
+  assert.equal(WRITES_KEY, 'agentAutoMemoryWrites')
+  assert.equal(def.key, WRITES_KEY)
+  assert.equal(def.stateVersion, 1)
+  assert.equal(typeof def.apply, 'function')
+  assert.ok(def.wire && typeof def.wire.view === 'function')
+})
+
+test('the initial state is empty and schema-valid', () => {
+  const state = def.init(header, 0)
+  assert.equal(state.sessionId, SESSION)
+  assert.deepEqual(state.records, [])
+  writesStateSchema.parse(state)
+})
+
+test('a turn boundary folds the finished writes of this Session', () => {
+  writeAudit([finished('2026-12-13T01:00:00.000Z', 3, [['topics/a.md', 'update', 100]])])
+  const state = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: { turn: 3 } })
+  assert.equal(state.records.length, 1)
+  assert.equal(state.records[0].actions[0].path, 'topics/a.md')
+  writesStateSchema.parse(state)
+})
+
+test('an unchanged audit file keeps the same reference, so nothing is published', () => {
+  const first = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
+  const second = def.apply(first, { type: 'turn/start', seq: 11, data: {} })
+  assert.equal(second, first, 'same reference means zero downstream work')
+})
+
+test('a new finished write produces a new reference', () => {
+  const first = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
+  writeAudit([
+    finished('2026-12-13T01:00:00.000Z', 3, [['topics/a.md', 'update', 100]]),
+    finished('2026-12-13T01:05:00.000Z', 4, [['topics/b.md', 'create', 200]]),
+  ])
+  const second = def.apply(first, { type: 'turn/start', seq: 12, data: {} })
+  assert.notEqual(second, first)
+  assert.equal(second.records.length, 2)
+})
+
+test('unrelated events do not re-read the audit file', () => {
+  const base = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
+  // A write landing outside a turn boundary stays invisible until the next boundary.
+  writeAudit([
+    finished('2026-12-13T01:00:00.000Z', 3, [['topics/a.md', 'update', 100]]),
+    finished('2026-12-13T01:09:00.000Z', 9, [['topics/c.md', 'update', 300]]),
+  ])
+  const after = def.apply(base, { type: 'assistant/message', seq: 11, data: {} })
+  assert.equal(after, base)
+})
+
+test('another Session\'s records never appear', () => {
+  writeAudit([
+    finished('2026-12-13T01:00:00.000Z', 3, [['topics/a.md', 'update', 100]]),
+    JSON.stringify({ at: '2026-12-13T01:01:00.000Z', event: 'finished', sessionId: 'session-b', turn: 1,
+      outcome: 'written', actions: [{ path: 'topics/x.md', operation: 'update' }] }),
+  ])
+  const state = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
+  assert.equal(state.records.length, 1)
+  assert.equal(state.records[0].actions[0].path, 'topics/a.md')
+})
+
+test('a missing audit file yields an empty list, never a throw', () => {
+  fs.rmSync(audit, { force: true })
+  const state = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
+  assert.deepEqual(state.records, [])
+})
+
+test('the wire view is the records array', () => {
+  writeAudit([finished('2026-12-13T01:00:00.000Z', 3, [['topics/a.md', 'update', 100]])])
+  const state = def.apply(def.init(header, 0), { type: 'turn/end', seq: 10, data: {} })
+  assert.deepEqual(def.wire.view(state), state.records)
+})
+
+test('a session without an id never reads the log', () => {
+  const state = def.apply(def.init({}, 0), { type: 'turn/end', seq: 10, data: {} })
+  assert.deepEqual(state.records, [])
+})
+
+function test(name, body) { body(); console.log('ok - ' + name) }
+console.log('writes projection tests passed')
