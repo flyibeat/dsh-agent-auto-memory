@@ -6,6 +6,10 @@ import { apply as applyProjectWriter, name as projectWriterName } from './projec
 import { findProjectRoot, sessionCwdOf } from './project-memory-tool.mjs'
 import { revisionOf, validateProjectPath, writeProjectMemory } from './project-memory-store.mjs'
 
+// The tool audits its writes; keep those lines out of the real DSH_HOME.
+import { mkdtempSync } from 'node:fs'
+process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'amem-project-home-'))
+
 const nl = String.fromCharCode(10)
 assert.equal(projectWriterName, 'agent-auto-memory-project-writer')
 assert.throws(() => validateProjectPath('../x.md'))
