@@ -94,10 +94,9 @@ export function applyWritesProjection(ctx, config = {}) {
         try {
           const registry = scope.get('sessionProjections')
           if (!registry || typeof registry.register !== 'function') return resolve(undefined)
-          const handle = await registry.register(createWritesDefinition(config))
-          // The registration belongs to this fiber; release it with the row.
-          if (typeof scope.effect === 'function') scope.effect(() => () => handle.dispose(), 'auto-memory writes projection')
-          resolve(handle)
+          // The registration belongs to the calling fiber and is released with it, so it
+          // needs no effect of its own: an effect created after an await is not valid.
+          resolve(await registry.register(createWritesDefinition(config)))
         } catch (error) {
           resolve(undefined)
         }
