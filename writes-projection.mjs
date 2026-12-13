@@ -16,6 +16,7 @@
  */
 import { z } from 'zod'
 import { readSessionWrites } from './writes-route.mjs'
+import { auditEvent } from './background.mjs'
 
 /** Projection key the client reads. */
 export const WRITES_KEY = 'agentAutoMemoryWrites'
@@ -96,8 +97,12 @@ export function applyWritesProjection(ctx, config = {}) {
           if (!registry || typeof registry.register !== 'function') return resolve(undefined)
           // The registration belongs to the calling fiber and is released with it, so it
           // needs no effect of its own: an effect created after an await is not valid.
-          resolve(await registry.register(createWritesDefinition(config)))
+          const handle = await registry.register(createWritesDefinition(config))
+          // Recorded once so a wired panel is provable from the audit log alone.
+          try { auditEvent({ event: 'projection-registered', key: WRITES_KEY }) } catch {}
+          resolve(handle)
         } catch (error) {
+          try { auditEvent({ event: 'projection-failed', error: String(error && error.message ? error.message : error) }) } catch {}
           resolve(undefined)
         }
       })
