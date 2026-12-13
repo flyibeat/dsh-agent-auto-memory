@@ -36,7 +36,91 @@ function actionRow(action) {
 }
 
 /**
- * Records of this Session's finished background jobs, newest first.
+ * Records of every Session, newest first, for the plugin page's full list.
+ * The page is a local surface: it reads this route directly, without the panel's
+ * projection, so a reverse-proxied page is out of scope by design.
+ * @param limit - Maximum records returned.
+ * @returns records; an unreadable audit file yields none, never a throw.
+ */
+export function readAllWrites(limit = MAX_RECORDS) {
+  const want = Math.max(1, Math.min(Number.isInteger(limit) ? limit : MAX_RECORDS, MAX_RECORDS))
+  let text
+  try {
+    text = fs.readFileSync(auditFile(), 'utf8')
+  } catch {
+    return []
+  }
+  const lines = text.split('\n').filter(Boolean)
+  const tail = lines.length > MAX_AUDIT_LINES ? lines.slice(-MAX_AUDIT_LINES) : lines
+  const out = []
+  for (let index = tail.length - 1; index >= 0 && out.length < want; index -= 1) {
+    let row
+    try { row = JSON.parse(tail[index]) } catch { continue }
+    if (!row || typeof row.sessionId !== 'string' || !row.sessionId) continue
+    const record = toRecord(row)
+    if (record === undefined) continue
+    out.push({ ...record, sessionId: row.sessionId })
+  }
+  return out
+}
+
+/**
+ * One audit row as the panel and the plugin page render it, or undefined for a row
+ * neither surface shows. One conversion keeps the two lists from drifting apart.
+ * @param row - parsed audit line.
+ * @returns the compact record, or undefined.
+ */
+function toRecord(row) {
+  if (!row || typeof row !== 'object') return undefined
+  if (row.event === 'inline-write') {
+    return {
+      at: String(row.at || ''),
+      kind: 'inline',
+      outcome: 'written',
+      via: String(row.tool || 'tool'),
+      actions: [{ topic: String(row.topic || row.path || ''), path: String(row.path || ''),
+        operation: row.operation === 'create' ? 'create' : 'update',
+        ...(Number.isFinite(row.bytes) ? { bytes: row.bytes } : {}),
+        ...(row.root ? { root: String(row.root) } : {}) }],
+    }
+  }
+  if (row.event === 'check-done') {
+    return {
+      at: String(row.at || ''),
+      turn: Number.isInteger(row.turn) ? row.turn : undefined,
+      kind: 'check',
+      outcome: String(row.outcome || ''),
+      check: String(row.outcome || ''),
+      actions: [],
+    }
+  }
+  if (row.event !== 'finished') return undefined
+  const actions = Array.isArray(row.actions) ? row.actions.filter((one) => one && one.path) : []
+  // A background check that concluded nothing was worth recording still ran: show it,
+  // otherwise a long session looks idle exactly when the check was working.
+  if (!actions.length) {
+    return {
+      at: String(row.at || ''),
+      turn: Number.isInteger(row.turn) ? row.turn : undefined,
+      kind: 'check',
+      outcome: String(row.outcome || ''),
+      check: String(row.outcome || ''),
+      actions: [],
+    }
+  }
+  return {
+    at: String(row.at || ''),
+    turn: Number.isInteger(row.turn) ? row.turn : undefined,
+    kind: String(row.kind || ''),
+    outcome: String(row.outcome || ''),
+    ...(Number.isFinite(row.ms) ? { ms: row.ms } : {}),
+    ...(row.model && row.model.model ? { model: String(row.model.model) } : {}),
+    actions: actions.map(actionRow),
+  }
+}
+
+/**
+ * Records of this Session, newest first.
  * @param sessionId - Session to filter on.
  * @param limit - Maximum records returned.
  * @returns records; an unreadable audit file yields none, never a throw.
@@ -57,56 +141,8 @@ export function readSessionWrites(sessionId, limit = MAX_RECORDS) {
     let row
     try { row = JSON.parse(tail[index]) } catch { continue }
     if (!row || row.sessionId !== sessionId) continue
-    // A tool write: shown exactly like a background write, marked as inline.
-    if (row.event === 'inline-write') {
-      out.push({
-        at: String(row.at || ''),
-        kind: 'inline',
-        outcome: 'written',
-        via: String(row.tool || 'tool'),
-        actions: [{ topic: String(row.topic || row.path || ''), path: String(row.path || ''),
-          operation: row.operation === 'create' ? 'create' : 'update',
-          ...(Number.isFinite(row.bytes) ? { bytes: row.bytes } : {}),
-          ...(row.root ? { root: String(row.root) } : {}) }],
-      })
-      continue
-    }
-    // A check that concluded without a write, so a long session never looks idle.
-    if (row.event === 'check-done') {
-      out.push({
-        at: String(row.at || ''),
-        turn: Number.isInteger(row.turn) ? row.turn : undefined,
-        kind: 'check',
-        outcome: String(row.outcome || ''),
-        check: String(row.outcome || ''),
-        actions: [],
-      })
-      continue
-    }
-    if (row.event !== 'finished') continue
-    const actions = Array.isArray(row.actions) ? row.actions.filter((one) => one && one.path) : []
-    // A background check that concluded nothing was worth recording still ran: show it,
-    // otherwise a long session looks idle exactly when the check was working.
-    if (!actions.length) {
-      out.push({
-        at: String(row.at || ''),
-        turn: Number.isInteger(row.turn) ? row.turn : undefined,
-        kind: 'check',
-        outcome: String(row.outcome || ''),
-        check: String(row.outcome || ''),
-        actions: [],
-      })
-      continue
-    }
-    out.push({
-      at: String(row.at || ''),
-      turn: Number.isInteger(row.turn) ? row.turn : undefined,
-      kind: String(row.kind || ''),
-      outcome: String(row.outcome || ''),
-      ...(Number.isFinite(row.ms) ? { ms: row.ms } : {}),
-      ...(row.model && row.model.model ? { model: String(row.model.model) } : {}),
-      actions: actions.map(actionRow),
-    })
+    const record = toRecord(row)
+    if (record !== undefined) out.push(record)
   }
   return out
 }
@@ -131,8 +167,15 @@ export function writesHandler(req, res) {
     const url = new URL(String(req && req.url ? req.url : '/'), 'http://localhost')
     const sessionId = url.searchParams.get('sessionId') || ''
     const limit = Number.parseInt(url.searchParams.get('limit') || '', 10)
+    const size = Number.isInteger(limit) ? limit : MAX_RECORDS
+    // The plugin page asks for every Session; the panel asks for its own.
+    if (url.searchParams.get('all') === '1') {
+      const records = readAllWrites(size)
+      sendJson(res, 200, { scope: 'all', count: records.length, records })
+      return
+    }
     if (sessionId) announce(sessionId)
-    const records = readSessionWrites(sessionId, Number.isInteger(limit) ? limit : MAX_RECORDS)
+    const records = readSessionWrites(sessionId, size)
     sendJson(res, 200, { sessionId, count: records.length, records })
   } catch (error) {
     sendJson(res, 500, { error: String(error && error.message ? error.message : error) })

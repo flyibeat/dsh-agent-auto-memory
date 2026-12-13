@@ -74,6 +74,8 @@ window.__ModuleLoader__.load({
     var PANEL_SECTION = "conversation.session.panel.section";
     var PANEL_ID = "agent-auto-memory-writes";
     var WRITES_PATH = "plugins/dsh-agent-auto-memory/writes";
+    // The panel is a glance: three rows, then a pointer to the full list.
+    var PANEL_LIMIT = 3;
 
     function writesUrl(sessionId) {
       var base = typeof document !== "undefined" && document.baseURI ? document.baseURI : "http://localhost/";
@@ -178,8 +180,10 @@ window.__ModuleLoader__.load({
       if (!rows.length) {
         return h("div", { style: { opacity: 0.65, fontSize: "12px" } }, status === "ready" ? "本会话还没有记忆记录" : "读取中…");
       }
+      var shownRows = rows.slice(0, PANEL_LIMIT);
+      var hidden = rows.length - shownRows.length;
       return h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
-        rows.map(function (record, index) {
+        shownRows.map(function (record, index) {
           var actions = Array.isArray(record.actions) ? record.actions : [];
           var shown = actions.slice(0, 3).map(actionLabel).join("、");
           var more = actions.length > 3 ? " 等 " + actions.length + " 个文件" : "";
@@ -195,8 +199,84 @@ window.__ModuleLoader__.load({
           return h("div", { key: "amem-write-" + index, style: { fontSize: "12px", lineHeight: "1.5" } },
             h("div", { style: { opacity: 0.75 } }, (stampLabel(record.at) || "—") + (record.turn != null ? " · 第 " + record.turn + " 轮" : "")),
             h("div", { style: record.kind === "check" ? { opacity: 0.65 } : null }, body));
-        }));
+        }),
+        // The rest lives on the plugin page: the panel stays a glance.
+        hidden > 0
+          ? h("div", { style: { opacity: 0.6, fontSize: "12px" } }, "另有 " + hidden + " 条，详见插件页「自动记忆」")
+          : null);
     }
+    // The plugin page shows the full history; it reads the local route directly and
+    // deliberately does not support a reverse-proxied page (that route requires auth).
+    var DETAIL_SECTION = "plugins.detail.section";
+    var DETAIL_LIMIT = 30;
+
+    function detailUrl() {
+      var base = typeof document !== "undefined" && document.baseURI ? document.baseURI : "http://localhost/";
+      try {
+        var url = new URL(WRITES_PATH, base);
+        url.searchParams.set("all", "1");
+        url.searchParams.set("limit", String(DETAIL_LIMIT));
+        return url.pathname + url.search;
+      } catch (e) {
+        return "/" + WRITES_PATH + "?all=1&limit=" + DETAIL_LIMIT;
+      }
+    }
+
+    function describe(record) {
+      var actions = Array.isArray(record.actions) ? record.actions : [];
+      if (record.kind === "check") return record.outcome === "no-new" ? "本轮无需记忆" : "已检查";
+      var names = actions.slice(0, 3).map(actionLabel).join("、");
+      var rest = actions.length > 3 ? " 等 " + actions.length + " 个文件" : "";
+      return (record.kind === "inline" ? "直接写入：" : "") + names + rest;
+    }
+
+    function WritesHistory(props) {
+      var subject = props.subject;
+      // The subject is a discriminated union: a bundle page, one row's page, or an official item.
+      var name = subject && subject.pkg && typeof subject.pkg.name === "string" ? subject.pkg.name : undefined;
+      var box = react.useState({ status: "idle", records: [], error: "" });
+      var state = box[0];
+      var setState = box[1];
+      react.useEffect(function () {
+        if (name !== BUNDLE) return undefined;
+        var stopped = false;
+        fetch(detailUrl(), { cache: "no-store" })
+          .then(function (response) {
+            if (!response.ok) throw new Error("HTTP " + response.status);
+            return response.json();
+          })
+          .then(function (body) {
+            if (stopped) return;
+            var records = body && Array.isArray(body.records) ? body.records : [];
+            setState({ status: "ready", records: records, error: "" });
+          })
+          .catch(function (error) {
+            if (stopped) return;
+            setState({ status: "failed", records: [], error: String(error && error.message ? error.message : error) });
+          });
+        return function () { stopped = true; };
+      }, [name]);
+      if (name !== BUNDLE) return null;
+      var rows = state.records || [];
+      return h("section", { style: { display: "flex", flexDirection: "column", gap: "6px", marginTop: "12px" } },
+        h("h4", { style: { margin: 0, fontSize: "13px" } }, "记忆写入记录（最近 " + DETAIL_LIMIT + " 条）"),
+        state.status === "failed"
+          ? h("div", { style: { opacity: 0.7, fontSize: "12px" } }, "读取失败：" + state.error + "（本页需要桌面窗口或回环访问）")
+          : state.status !== "ready"
+            ? h("div", { style: { opacity: 0.65, fontSize: "12px" } }, "读取中…")
+            : rows.length === 0
+              ? h("div", { style: { opacity: 0.65, fontSize: "12px" } }, "还没有任何记忆写入记录")
+              : h("div", { style: { display: "flex", flexDirection: "column", gap: "4px" } },
+                  rows.map(function (record, index) {
+                    return h("div", { key: "amem-detail-" + index, style: { fontSize: "12px", lineHeight: "1.5" } },
+                      h("div", { style: { opacity: 0.7 } },
+                        (stampLabel(record.at) || "—")
+                        + (record.turn != null ? " · 第 " + record.turn + " 轮" : "")
+                        + (record.sessionId ? " · " + String(record.sessionId).slice(0, 20) : "")),
+                      h("div", { style: record.kind === "check" ? { opacity: 0.65 } : null }, describe(record)));
+                  })));
+    }
+
     var registeredEntry = null;
 
     function apply(ctx) {
@@ -249,6 +329,17 @@ window.__ModuleLoader__.load({
         }
         if (typeof ctx.effect === "function" && typeof panelDispose === "function") {
           ctx.effect(function () { return panelDispose; }, "auto-memory session panel section");
+        }
+        // The plugin page carries the full history the panel truncates.
+        try {
+          var detailDispose = slots.inject(DETAIL_SECTION, function () {
+            return slots.register({ name: DETAIL_SECTION, id: PANEL_ID + "-history" }, WritesHistory);
+          });
+          if (typeof ctx.effect === "function" && typeof detailDispose === "function") {
+            ctx.effect(function () { return detailDispose; }, "auto-memory plugin history section");
+          }
+        } catch (e) {
+          try { console.warn("[amem-detail] section failed", String(e && e.message ? e.message : e)); } catch (_) {}
         }
       }
       if (typeof ctx.effect === "function") {

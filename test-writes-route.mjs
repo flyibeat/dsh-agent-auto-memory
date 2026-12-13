@@ -21,7 +21,7 @@ const rows = [
 ].map((row) => JSON.stringify(row)).join('\n') + '\n'
 fs.writeFileSync(audit, rows, 'utf8')
 
-const { readSessionWrites, writesHandler } = await import('./writes-route.mjs')
+const { readSessionWrites, readAllWrites, writesHandler } = await import('./writes-route.mjs')
 
 const s1 = readSessionWrites('s1')
 // Two records: the turn-4 write and the turn-5 check that concluded nothing to record.
@@ -56,5 +56,17 @@ assert.equal(servedWrite.actions[0].path, '.agents/topics/dsh-记忆机制.md')
 
 writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?sessionId=s9' }, res)
 assert.equal(body.written.count, 0, 'no records for an idle session')
+
+// The plugin page's list: every Session, newest first, each record naming its Session.
+const all = readAllWrites(30)
+assert.equal(all.length, 3, 'the two writes and the no-new check across both Sessions')
+assert.equal(all[0].at >= all[1].at, true, 'newest first')
+assert.equal(all.every((row) => typeof row.sessionId === 'string' && row.sessionId), true, 'each record names its Session')
+assert.equal(all.some((row) => row.sessionId === 's2'), true, 'records from another Session are included')
+
+// The handler serves that list when asked, and still filters when given a Session.
+writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?all=1&limit=30' }, res)
+assert.equal(body.written.scope, 'all')
+assert.equal(body.written.count, 3)
 
 console.log('writes route tests passed')
