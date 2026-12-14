@@ -116,9 +116,14 @@ window.__ModuleLoader__.load({
       var names = (detailed ? actions : actions.slice(0, 3)).map(function (action) { return actionLabel(action, detailed); }).join("、");
       if (!detailed && actions.length > 3) names += " 等 " + actions.length + " 个文件";
       if (record.kind === "inline") return "直接写入：" + names;
+      if (record.kind === "maintenance") {
+        return record.outcome === "optimized" ? "记忆超限，已整理：" + names
+          : "记忆超限或无法安全整理，原文未强行压缩" + (record.target ? "：" + record.target : "");
+      }
+      if (record.outcome === "pending") return "已检查 " + record.chunksChecked + " 块，剩余待续查" + (names ? "；已写入：" + names : "");
       if (record.outcome === "partial") return "部分写入，其余失败：" + names;
-      if (record.outcome === "error") return "记忆检查或写入失败";
-      if (record.outcome === "no-new") return "本轮无需记忆";
+      if (record.outcome === "error") return record.chunksChecked ? "部分已检查，未完成部分待重试" : "记忆检查或写入失败";
+      if (record.outcome === "no-new") return record.resumed ? "已查完剩余材料，本次无新增记忆" : "本轮无需记忆";
       if (record.outcome === "unchanged") return "已检查，已有记录无需重复写入";
       if (record.outcome === "unverified") return "旧记录，无法确认检查结果";
       if (record.outcome === "dry-run") return "仅预演，未写入";
@@ -130,6 +135,7 @@ window.__ModuleLoader__.load({
           case "range-unavailable": return "未检查：无法读取完整对话范围";
           case "checkpoint-unverified": return "未检查：无法确认上一次检查点";
           case "over-budget": return "未检查：对话材料超过长度上限";
+          case "chunk-size-too-small": return "未检查：单块材料上限过小";
           case "entry-limit": return "检查未完成：候选条目超过上限";
           case "already-checked": return "未重复检查：本轮已覆盖";
           default: return "未检查";

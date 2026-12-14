@@ -38,6 +38,10 @@ assert.equal(added.changed, true)
 assert.ok(added.text.includes('\x60topics/乙.md\x60'))
 const again = ensureIndex(added.text, '乙', '乙.md', '乙、丙', 'topics/')
 assert.equal(again.changed, false)
+const formatted = root.replaceAll('\n', '\r\n') + '\r\n~~~md\r\n| 示例 | \x60topics/丙.md\x60 | 丙 |\r\n~~~\r\n'
+const afterFormatted = ensureIndex(formatted, '丙', '丙.md', '丙')
+assert.equal(afterFormatted.changed, true, 'an index example in a fenced block is not a registration')
+assert.equal(afterFormatted.text.replace('| 丙 | \x60topics/丙.md\x60 | 丙 |\r\n', ''), formatted)
 
 assert.throws(() => validateKeywords('甲|乙'), /表格破坏符号/)
 assert.throws(() => validateKeywords('一、二、三、四、五、六、七、八、九、十、十一'), /超过上限/)

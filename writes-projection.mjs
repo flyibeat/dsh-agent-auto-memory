@@ -43,6 +43,9 @@ const recordSchema = z.object({
   /** A check that concluded without a write, so the panel can say so. */
   check: z.string().optional(),
   reasonCode: z.string().optional(),
+  chunksChecked: z.number().optional(),
+  resumed: z.boolean().optional(),
+  target: z.string().optional(),
   /** A write made by a dedicated tool rather than the background writer. */
   via: z.string().optional(),
 })

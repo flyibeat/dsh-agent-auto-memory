@@ -104,7 +104,7 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 
 把 checkpoint 的 `delivery` 设为 `background` 后，它在 `agent/turn-stopping` 只**调度**，真正的写盘由 background 组件在轮末之后独立跑（读转录 → 调模型 → 写盘），不占交付路径。
 
-**检查范围**：通过宿主读取已提交的会话事件，首次从本会话自有历史起点读，之后从上一个已核实的检查截止点之后读到触发轮末。不读普通分叉继承的历史，不向模型发送工具结果。完成后把截止点留在原有审计中，重载也能接续；旧版有可核实的完成记录时，只以其对应的轮末为起点，不宣称补查了旧版此前遗漏的内容。无法核实历史边界、材料为空或超出上限、写入失败时，不推进检查点。只有模型明确返回 `skip` 才显示「本轮无需记忆」。
+**检查范围**：通过宿主读取已提交的会话事件，首次从本会话自有历史起点读，之后从已核实的检查进度接到触发轮末。不读普通分叉继承的历史，不向模型发送工具结果。材料过长时按顺序分块，优先保留完整消息，超长单条再按段落、句子或安全字符边界拆开；不丢头尾。每块检查成功且该写的已写才留可续查进度。达到单次块数上限，剩余部分留给后续触发；失败或重载只重查尚未确认的部分，整段确认前不标为检查完成。旧版有可核实的完成记录时，仍从该轮末接续；空材料或无法核实边界不会推进。只有已完成范围的模型判定均明确跳过才显示无需记忆。
 
 | 组件 | 配置项 | 说明 |
 |---|---|---|
@@ -113,8 +113,12 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 | background | `receipt` | `next-turn`（默认）／`none` |
 | background | `promptPath` | 抽取提示词路径，默认 `$DSH_HOME/skills/agent-auto-memory/references/background-extract-prompt.md` |
 | background | `model` | `{ provider, model }` 固定抽取模型；不填走当前会话模型 |
-| background | `maxTranscriptChars` / `maxEntries` | 单次完整转录的字数和候选条目上限（条目最多 8）；超限不截断、不算完成 |
-| background | `dryRun` | 只跑抽取与判定，不落盘 |
+| background | `maxTranscriptChars` / `maxEntries` | 单块对话材料上限（默认 6000 个 UTF-16 代码单元，含角色和分隔符）与每块候选上限（最多 8 项） |
+| background | `maxChunksPerCheck` | 一次触发最多检查多少块，默认 4、最高 8；积压从下一次触发续查。分块可能增加模型调用，不会另起无限补查任务 |
+| background | `autoMaintain` | 默认启用；在后台检查时无损整理超预算的可变记忆，设 `false` 可关闭 |
+| background | `dryRun` | 只跑抽取与判定，不写记忆，也不推进检查点或执行预算整理 |
+
+**记忆文件超限**：读取共享根 `mem-budget` 真源，按 UTF-8 字节和长文条目数校验。后台追加将超限时立即整理；专用工具按所提交内容原样写入，轮末只检查这次涉及的文件及其根。常规后台检查还会检查共享根、本项目根并轮查其索引登记的主题（每根每轮最多 12 个）。只合并逐字相同的块，或把完整条目移入带索引的续卷；根文件只从明确的「已沉淀的记忆」段下沉。归档不调用模型，不动保护层、预算行或未确认可安全搬迁的规则。无法完整拆分的单块、歧义文档或索引容纳不下时留原文并提醒，不强制删减。原文件、续卷和索引一起提交，每个改动的目标保留紧邻上一版。
 
 **回执**：写盘成功后动作会排进回执队列（落盘 `$DSH_HOME/logs/agent-auto-memory-receipts.json`，24 小时过期），下一次 `turn/start` 时以一条 user 消息注入，让模型在回答开头一句话告知。两个已知边界：投递必须发生在 `turn/start` 那次 append **返回之后**（append 边界内注入会被拒、异常被吞而回执已从队列删除）；插件升级后的第一个 `turn/start` 句柄尚未登记，会记一条 `receipt-skip no-agent` 并保留队列，晚一轮再投，不会丢。
 
@@ -127,6 +131,8 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 **怎么验证**（不用截图）：审计文件 `$DSH_HOME/logs/agent-auto-memory-background.jsonl` 里
 
 - `scheduled` 只证明调度。真写以 `finished.actions[]` 里有成功落盘的文件为证，`revision` 可与磁盘逐文件对账；回执关闭时不会有 `receipt-queued`。
+- `chunk-checked` 是可续查进度，完整范围完成看 `finished.checkedThrough`；`pending` 表示还有未查材料。
+- `memory-maintenance` 单列整理结果；`optimized` 带前后字节及实际文件动作，`maintenance-blocked` 不等于检查或写入成功。
 - `receipt-injected` 表示回执确实注入到了下一轮；只有 `receipt-skip` 说明被跳过（`no-agent` 会在下一轮重试）；
 - `projection-registered` 表示面板数据源已注册；有它之后仍出现新的 `panel-fetch`，说明客户端退回走了路由；
 - `panel-fetch` / `panel-request` / `panel-probe` 只属于路由回退路径，用于把 401 归因到凭据、围栏还是 provider。

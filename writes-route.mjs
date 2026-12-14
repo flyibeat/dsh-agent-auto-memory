@@ -14,6 +14,7 @@ export const MAX_AUDIT_LINES = 4000
 const SKIP_CODES = new Set([
   'empty-transcript', 'turn-incomplete', 'range-unavailable', 'checkpoint-unverified',
   'over-budget', 'entry-limit', 'already-checked',
+  'chunk-limit', 'chunk-size-too-small',
 ])
 
 function dshHome() {
@@ -106,6 +107,12 @@ function toRecord(row) {
       actions: [],
     }
   }
+  if (row.event === 'memory-maintenance') {
+    const actions = Array.isArray(row.actions) ? row.actions.filter(isWrittenAction).map(actionRow) : []
+    if (row.outcome === 'optimized' && !actions.length) return undefined
+    return { ...common, kind: 'maintenance', outcome: String(row.outcome || ''), target: String(row.target || ''),
+      reasonCode: String(row.reasonCode || ''), actions }
+  }
   if (row.event !== 'finished') return undefined
   const writes = Array.isArray(row.actions) ? row.actions.filter(isWrittenAction) : []
   const actions = writes.flatMap((action) => isWrittenAction(action.index) ? [action, action.index] : [action])
@@ -122,6 +129,8 @@ function toRecord(row) {
     outcome,
     ...(!actions.length ? { check: outcome } : {}),
     ...(reasonCode ? { reasonCode } : {}),
+    ...(Number.isSafeInteger(row.chunksChecked) && row.chunksChecked > 0 ? { chunksChecked: row.chunksChecked } : {}),
+    ...(row.resumed === true ? { resumed: true } : {}),
     ...(Number.isFinite(row.ms) ? { ms: row.ms } : {}),
     ...(row.model && row.model.model ? { model: String(row.model.model) } : {}),
     actions: actions.map(actionRow),

@@ -1,5 +1,6 @@
-import { basename, join, resolve } from 'node:path'
-import { commitPrepared, discardPrepared, prepareAtomicMemoryWrite, revisionOf } from './atomic-memory-store.mjs'
+import { basename, join } from 'node:path'
+import { assertPhysicalDirectory, commitPrepared, discardPrepared, prepareAtomicMemoryWrite, revisionOf } from './atomic-memory-store.mjs'
+import { readMemorySnapshot, recoverMemoryBatch, withMemoryRoot, writeMemoryBatch } from './memory-transaction.mjs'
 
 const TOPIC = /^\.agents[\/]topics[\/][^\/]+\.md$/u
 const INVALID_WINDOWS_NAME = /[\u0000-\u001f<>:"|?*]/u
@@ -7,7 +8,7 @@ const RESERVED_WINDOWS_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/
 
 export function validateProjectPath(relativePath) {
   if (relativePath === 'AGENTS.md') return relativePath
-  if (!TOPIC.test(relativePath) || relativePath.includes('..')) throw new Error('path must be AGENTS.md or .agents/topics/<single-name>.md')
+  if (typeof relativePath !== 'string' || !TOPIC.test(relativePath) || relativePath.includes('..') || relativePath.includes('\\')) throw new Error('path must be AGENTS.md or .agents/topics/<single-name>.md')
   const normalized = relativePath.replaceAll('\\', '/')
   const name = basename(normalized)
   if (name === '.md' || INVALID_WINDOWS_NAME.test(name) || RESERVED_WINDOWS_NAME.test(name) || /[. ]$/u.test(name)) {
@@ -16,28 +17,38 @@ export function validateProjectPath(relativePath) {
   return normalized
 }
 
-export async function writeProjectMemory(root, request) {
-  const relativePath = validateProjectPath(request.path)
-  const physicalRoot = resolve(root)
+function optionsFor(physicalRoot, request) {
+  const relativePath = validateProjectPath(request?.path)
   const parentSegments = relativePath === 'AGENTS.md' ? [] : ['.agents', 'topics']
-  const expectedTarget = relativePath === 'AGENTS.md'
-    ? join(physicalRoot, 'AGENTS.md')
-    : join(physicalRoot, '.agents', 'topics', basename(relativePath))
-  const prepared = await prepareAtomicMemoryWrite({
+  return {
     root: physicalRoot,
     rootLabel: 'project root',
     parentSegments,
     parentLabel: relativePath === 'AGENTS.md' ? 'project root' : 'topics directory',
     relativePath,
-    expectedTarget,
+    expectedTarget: join(physicalRoot, ...parentSegments, basename(relativePath)),
     request,
-  })
-  try {
-    const result = await commitPrepared(prepared)
-    return { ...result, root: physicalRoot }
-  } finally {
-    await discardPrepared(prepared)
   }
+}
+
+export function withProjectMemoryStore(root, run) {
+  return withMemoryRoot(root, async (physical) => {
+    await assertPhysicalDirectory(physical, 'project root')
+    const opts = request => optionsFor(physical, request)
+    await recoverMemoryBatch(physical, opts)
+    return run({
+      read: path => readMemorySnapshot(opts({ path })),
+      write: async requests => {
+        if (requests.length !== 1) return (await writeMemoryBatch(physical, requests, opts)).map(result => ({ ...result, root: physical }))
+        const prepared = await prepareAtomicMemoryWrite(opts(requests[0]))
+        try { return [{ ...(await commitPrepared(prepared)), root: physical }] } finally { await discardPrepared(prepared) }
+      },
+    })
+  })
+}
+
+export function writeProjectMemory(root, request) {
+  return withProjectMemoryStore(root, async store => (await store.write([request]))[0])
 }
 
 export { revisionOf }

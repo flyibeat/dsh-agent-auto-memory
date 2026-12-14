@@ -171,12 +171,7 @@ assert.equal(empty.outcome, 'skipped')
 assert.equal(empty.reasonCode, 'empty-transcript')
 assert.equal(empty.checkedThrough, undefined)
 
-const tight = createBackgroundRunner(checkingContext, { receipt: 'none', maxTranscriptChars: 10 })
-begin(resumed, 7, 'this material exceeds the limit'); request(tight, resumed, 7); finish(resumed, 7)
-const over = await finished(resumed, 7)
-assert.equal(over.reasonCode, 'over-budget')
-assert.equal(over.checkedThrough, undefined)
-assert.equal(messages.length, 3, 'empty and oversized windows call no model')
+assert.equal(messages.length, 3, 'empty windows call no model')
 
 // A fork cannot send inherited text, even on its first check.
 const fork = makeSession('fork', badCwd, histories.get(original).slice(0, boundary.seq + 1), boundary.seq + 1)

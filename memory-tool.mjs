@@ -3,6 +3,7 @@ import { resolve } from 'node:path'
 import { writeSharedMemory, writeSharedMemoryPair } from './memory-store.mjs'
 import { assertMainMemoryWriter } from './memory-scope.mjs'
 import { auditToolWrite } from './tool-audit.mjs'
+import { noteMemoryWrite } from './memory-maintenance.mjs'
 
 export const inject = ['tools']
 let queue = Promise.resolve()
@@ -68,9 +69,11 @@ export function applyMemoryTool(ctx, config = {}) {
     },
     async execute(args, exec) {
       assertMainMemoryWriter(exec)
-      const value = await queued(() => writeSharedMemory(agentsHome(), args))
+      const root = agentsHome(), coordinate = auditScope(exec)
+      const value = await queued(() => writeSharedMemory(root, args))
+      noteMemoryWrite(coordinate, 'personal', root, [value.path])
       // The panel shows what the tools wrote, not only what the background writer wrote.
-      auditToolWrite({ event: 'inline-write', ...auditScope(exec), tool: 'write_shared_memory', path: value && value.path, bytes: value && value.bytes, operation: value && value.operation })
+      auditToolWrite({ event: 'inline-write', ...coordinate, tool: 'write_shared_memory', path: value && value.path, bytes: value && value.bytes, operation: value && value.operation })
       return value
     },
     isConcurrencySafe: () => false,
@@ -115,8 +118,10 @@ export function applyMemoryTool(ctx, config = {}) {
     },
     async execute(args, exec) {
       assertMainMemoryWriter(exec)
-      const value = await queued(() => writeSharedMemoryPair(agentsHome(), args))
-      auditToolWrite({ event: 'inline-write', ...auditScope(exec), tool: 'write_shared_memory_pair',
+      const root = agentsHome(), coordinate = auditScope(exec)
+      const value = await queued(() => writeSharedMemoryPair(root, args))
+      noteMemoryWrite(coordinate, 'personal', root, [value.topic.path, value.index.path])
+      auditToolWrite({ event: 'inline-write', ...coordinate, tool: 'write_shared_memory_pair',
         path: value.topic.path,
         actions: [value.topic, value.index].map(({ path, operation, bytes }) => ({ path, operation, bytes })) })
       return value

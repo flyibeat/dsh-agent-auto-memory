@@ -32,6 +32,16 @@ const rendered = panel[1]({ sessionId: 'session-smoke' })
 assert.ok(rendered === null || typeof rendered === 'object', 'section renders without a session-less throw')
 const empty = panel[1]({})
 assert.equal(empty, null, 'section renders nothing without a session')
+react.useState = () => [{ status: 'ready', records: [
+  { kind: 'check', outcome: 'pending', chunksChecked: 2, actions: [] },
+  { kind: 'maintenance', outcome: 'optimized', actions: [{ path: 'topics/续卷.md', operation: 'create' }] },
+  { kind: 'maintenance', outcome: 'maintenance-blocked', target: 'AGENTS.md', actions: [] },
+] }, () => {}]
+const states = JSON.stringify(panel[1]({ sessionId: 'session-states' }))
+assert.match(states, /已检查 2 块，剩余待续查/)
+assert.match(states, /记忆超限，已整理：续卷.md/)
+assert.match(states, /无法安全整理，原文未强行压缩/)
+assert.doesNotMatch(states, /本轮无需记忆/)
 const history = registered.find(([slot]) => slot.name === 'plugins.detail.section')
 assert.equal(history[0].id, 'agent-auto-memory-writes-history')
 assert.equal(history[1]({ subject: { kind: 'bundle', pkg: { name: 'unrelated-plugin' } } }), null)

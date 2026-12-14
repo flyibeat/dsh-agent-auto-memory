@@ -178,6 +178,7 @@ export async function prepareAtomicMemoryWrite(options) {
 export async function assertPreparedCurrent(prepared) {
   await assertPhysicalDirectory(prepared.root, prepared.rootLabel)
   await assertPhysicalDirectory(prepared.parent, prepared.parentLabel)
+  await regularOrAbsent(prepared.target)
   const latest = await revisionOf(prepared.target)
   if (latest !== prepared.expected) throw new Error('revision conflict before atomic replace: expected ' + prepared.expected + ', observed ' + latest)
 }

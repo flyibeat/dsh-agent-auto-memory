@@ -10,11 +10,10 @@ import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { writeSharedMemory, writeSharedMemoryPair } from './memory-store.mjs'
-import { writeProjectMemory, revisionOf } from './project-memory-store.mjs'
+import { isArchiveTopic, maintainMemoryScope, takeMemoryWrites, writeBudgetedEntry } from './memory-maintenance.mjs'
 import { findProjectRoot } from './project-memory-tool.mjs'
 import { isMainMemorySession } from './memory-scope.mjs'
-import { composeTopic, ensureIndex, keywordsFromTopic, parseBudget, parseIndexRows } from './compose.mjs'
+import { parseIndexRows } from './compose.mjs'
 
 export const name = 'agent-auto-memory-background'
 
@@ -24,7 +23,7 @@ let activeRunner = null
 export function backgroundRunner() { return activeRunner }
 
 const NS = 'agent-auto-memory-background'
-const BUILD = 'bg-checkpoint-window-v1'
+const BUILD = 'bg-checkpoint-chunks-v1'
 
 import { receiptEnabled } from './settings-state.mjs'
 
@@ -134,6 +133,7 @@ function queueReceipts(sessionId, actions) {
 }
 const DEFAULT_MAX_CHARS = 6000
 const DEFAULT_MAX_ENTRIES = 4
+const DEFAULT_MAX_CHUNKS = 4
 const SESSION_READ_PAGE = 256
 
 const FALLBACK_PROMPT = [
@@ -165,8 +165,10 @@ function audit(line) {
     const file = auditFile()
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.appendFileSync(file, JSON.stringify({ at: new Date().toISOString(), ns: NS, ...line }) + '\n', 'utf8')
+    return true
   } catch {
     /* Audit must never break a turn. */
+    return false
   }
 }
 
@@ -222,7 +224,9 @@ async function previousCheckpoint(sessionId) {
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     let row
     try { row = JSON.parse(lines[index]) } catch { continue }
-    if (!row || row.sessionId !== sessionId || row.event !== 'finished' || !Number.isSafeInteger(row.turn)) continue
+    if (!row || row.sessionId !== sessionId || !Number.isSafeInteger(row.turn)) continue
+    if (row.event === 'chunk-checked') return { turn: row.turn, chunk: row }
+    if (row.event !== 'finished') continue
     if (isCompletedReport(row)) {
       const through = row.checkedThrough
       if (Number.isSafeInteger(through) && through >= 0) return { turn: row.turn, through }
@@ -258,8 +262,27 @@ async function legacyCut(session, turn, ownFrom, before) {
   }
 }
 
-/** Read owned, committed events up to the exact triggering turn/end. */
-async function collectTranscript(job, end, maxChars) {
+function transcriptMessage(event) {
+  const { type, data } = event
+  const message = data?.message || data
+  const role = type === 'user/message' && message?.source?.kind === 'user' ? '用户'
+    : type === 'assistant/message' && !data?.interrupted && !hasToolCall(message) ? '助手' : undefined
+  const text = role && messageText(message)
+  return text ? { role, text } : undefined
+}
+
+function messageHash({ role, text }) {
+  return createHash('sha256').update(role + '：' + text, 'utf16le').digest('hex')
+}
+
+function splitsSurrogate(text, offset) {
+  const left = text.charCodeAt(offset - 1)
+  const right = text.charCodeAt(offset)
+  return left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff
+}
+
+/** A normal completion is still a turn boundary; a partial cursor binds to both the next message and its committed window. */
+async function transcriptStart(job, end) {
   const session = job.session
   if (!completedTurnEnd(end, job.turn)) return { reasonCode: 'turn-incomplete' }
   const ownFrom = session.inheritedEventCount ?? (session.header.isSeeded ? undefined : 0)
@@ -267,6 +290,22 @@ async function collectTranscript(job, end, maxChars) {
       !Number.isSafeInteger(end.seq) || end.seq < ownFrom) return { reasonCode: 'range-unavailable' }
   const previous = await previousCheckpoint(session.id)
   if (previous?.unverified) return { reasonCode: 'checkpoint-unverified' }
+  if (previous?.chunk) {
+    const { next, windowThrough } = previous.chunk
+    if (!next || !Number.isSafeInteger(next.seq) || next.seq < ownFrom ||
+        !Number.isSafeInteger(next.offset) || next.offset < 0 ||
+        !Number.isSafeInteger(windowThrough) || next.seq >= windowThrough || windowThrough > end.seq) {
+      return { reasonCode: 'checkpoint-unverified' }
+    }
+    const [boundary] = await readWindowPage(session, windowThrough, windowThrough + 1)
+    const [event] = await readWindowPage(session, next.seq, next.seq + 1)
+    const message = transcriptMessage(event)
+    if (!completedTurnEnd(boundary, previous.turn) || !message || next.offset >= message.text.length ||
+        splitsSurrogate(message.text, next.offset) || messageHash(message) !== next.hash) {
+      return { reasonCode: 'checkpoint-unverified' }
+    }
+    return { cursor: next, resumed: true }
+  }
   let from = ownFrom
   if (previous) {
     const through = previous.through ?? await legacyCut(session, previous.turn, ownFrom, end.seq + 1)
@@ -276,27 +315,62 @@ async function collectTranscript(job, end, maxChars) {
     if (through >= end.seq) return { reasonCode: 'already-checked' }
     from = through + 1
   }
-  const lines = []
-  let chars = 0
-  for (let start = from; start <= end.seq;) {
-    const to = Math.min(start + SESSION_READ_PAGE, end.seq + 1)
-    for (const { type, data } of await readWindowPage(session, start, to)) {
-      const message = data?.message || data
-      let role
-      if (type === 'user/message' && message?.source?.kind === 'user') role = '用户'
-      if (type === 'assistant/message' && !data?.interrupted && !hasToolCall(message)) role = '助手'
-      if (!role) continue
-      const text = messageText(message)
-      if (!text) continue
-      const line = role + '：' + text
-      chars += (lines.length ? 1 : 0) + line.length
-      // Never send only the newest tail and then claim the whole window was checked.
-      if (chars > maxChars) return { reasonCode: 'over-budget' }
-      lines.push(line)
-    }
-    start = to
+  return { cursor: { seq: from, offset: 0 }, resumed: false }
+}
+
+/** Prefer complete messages, then paragraph/line/sentence boundaries for a message that cannot fit alone. */
+function fragmentEnd(text, offset, limit) {
+  let end = Math.min(text.length, offset + limit)
+  if (end === text.length) return end
+  if (splitsSurrogate(text, end)) end--
+  const floor = offset + Math.ceil((end - offset) / 2)
+  for (const sep of ['\n\n', '\n', '。', '！', '？', '；', ' ']) {
+    const match = text.lastIndexOf(sep, end - sep.length)
+    const pos = match + sep.length
+    if (match >= offset && pos >= floor && pos <= end) return pos
   }
-  return chars ? { from, text: lines.join('\n') } : { reasonCode: 'empty-transcript' }
+  return end
+}
+
+async function* transcriptChunks(session, start, through, maxChars) {
+  let from = start
+  let parts = []
+  let size = 0
+  for (let seq = start.seq; seq <= through;) {
+    const to = Math.min(seq + SESSION_READ_PAGE, through + 1)
+    for (const event of await readWindowPage(session, seq, to)) {
+      const message = transcriptMessage(event)
+      if (!message) continue
+      const { role, text } = message
+      const prefix = role + '：'
+      let offset = event.seq === start.seq ? start.offset : 0
+      let hash
+      const cursorAtOffset = () => ({ seq: event.seq, offset, hash: hash ??= messageHash(message) })
+      if (parts.length && size + 1 + prefix.length + text.length - offset > maxChars) {
+        const next = cursorAtOffset()
+        yield { from, next, text: parts.join('\n') }
+        from = next
+        parts = []
+        size = 0
+      }
+      while (offset < text.length) {
+        const cut = fragmentEnd(text, offset, maxChars - prefix.length)
+        const line = prefix + text.slice(offset, cut)
+        parts.push(line)
+        size += (parts.length > 1 ? 1 : 0) + line.length
+        offset = cut
+        if (offset < text.length) {
+          const next = cursorAtOffset()
+          yield { from, next, text: parts.join('\n') }
+          from = next
+          parts = []
+          size = 0
+        }
+      }
+    }
+    seq = to
+  }
+  if (parts.length) yield { from, text: parts.join('\n') }
 }
 
 /** Strip a Markdown fence around a JSON object. */
@@ -338,54 +412,18 @@ export function planEntry(entry) {
   return { scope, topic, title, body, tags: String(entry.tags || '').trim() }
 }
 
-/** Write one entry through the existing atomic stores. */
-async function applyEntry(plan, context, options) {
-  const root = plan.scope === 'project'
-    ? findProjectRoot(context.cwd).root
-    : agentsHome()
-  if (!root) return { error: 'project-root-not-found', topic: plan.topic }
-  const relTopic = plan.scope === 'project' ? '.agents/topics/' + plan.topic : 'topics/' + plan.topic
-  const target = path.join(root, relTopic)
-  const existing = await readTextIfPresent(target)
-  const expectedRevision = existing === undefined ? 'absent' : await revisionOf(target)
-  const rootFile = path.join(root, 'AGENTS.md')
-  const rootText = (await readTextIfPresent(rootFile)) || ''
-  const budget = parseBudget(rootText)
-  const composed = composeTopic({
-    existingText: existing,
-    entries: [{ title: plan.title, body: plan.body, tags: plan.tags }],
-    scope: plan.scope,
-    topicLabel: plan.topic.replace(/\.md$/, ''),
-    when: context.when,
-    limits: { bytes: budget.longdocKb * 1024, entries: budget.longdocEntries },
-  })
-  if (!composed.changed) return { topic: plan.topic, skipped: composed.skipped, changed: false }
-  const rootRevision = await revisionOf(rootFile)
-  let index = null
-  if (existing === undefined) {
-    const keywords = plan.tags || keywordsFromTopic(composed.text).normalized
-    index = ensureIndex(rootText, plan.topic.replace(/\.md$/, ''), plan.topic, keywords, plan.scope === 'project' ? '.agents/topics/' : 'topics/')
-  }
-  const contentRevision = createHash('sha256').update(composed.text, 'utf8').digest('hex')
-  if (options.dryRun) return { topic: plan.topic, dryRun: true, bytes: Buffer.byteLength(composed.text, 'utf8'), revision: contentRevision }
-  if (plan.scope === 'project') {
-    const result = await writeProjectMemory(root, { path: relTopic, content: composed.text, expectedRevision })
-    if (index && index.changed) {
-      const indexRevision = rootRevision === 'absent' ? 'absent' : rootRevision
-      const indexResult = await writeProjectMemory(root, { path: 'AGENTS.md', content: index.text, expectedRevision: indexRevision })
-      return { topic: plan.topic, ...result, indexChanged: true, index: indexResult }
-    }
-    return { topic: plan.topic, ...result, indexChanged: false }
-  }
-  if (index && index.changed) {
-    const pair = await writeSharedMemoryPair(agentsHome(), {
-      topic: { path: relTopic, content: composed.text, expectedRevision },
-      index: { path: 'AGENTS.md', content: index.text, expectedRevision: rootRevision },
-    })
-    return { topic: plan.topic, ...pair.topic, indexChanged: true, index: pair.index }
-  }
-  const result = await writeSharedMemory(agentsHome(), { path: relTopic, content: composed.text, expectedRevision })
-  return { topic: plan.topic, ...result, indexChanged: false }
+function jobScopes(cwd) {
+  const sharedRoot = agentsHome()
+  const common = { sharedRoot, protectedRoot: dshHome() }
+  const shared = { ...common, root: sharedRoot, scope: 'personal' }
+  const root = typeof cwd === 'string' && cwd.trim() ? findProjectRoot(cwd).root : undefined
+  return { shared, project: root ? { ...common, root, scope: 'project' } : undefined }
+}
+
+async function applyEntry(plan, job, options, scopes) {
+  const destination = plan.scope === 'project' ? scopes.project : scopes.shared
+  if (!destination) throw new Error('project-root-not-found')
+  return writeBudgetedEntry({ ...destination, plan, when: job.when, dryRun: options.dryRun, autoMaintain: options.autoMaintain })
 }
 
 export function createBackgroundRunner(ctx, config = {}) {
@@ -396,16 +434,20 @@ export function createBackgroundRunner(ctx, config = {}) {
     promptPath: typeof config.promptPath === 'string' && config.promptPath.trim()
       ? path.resolve(config.promptPath.trim())
       : path.join(dshHome(), 'skills', 'agent-auto-memory', 'references', 'background-extract-prompt.md'),
-    maxChars: Number.isInteger(config.maxTranscriptChars) && config.maxTranscriptChars > 0 ? config.maxTranscriptChars : DEFAULT_MAX_CHARS,
+    maxChars: Number.isSafeInteger(config.maxTranscriptChars) && config.maxTranscriptChars > 0 ? config.maxTranscriptChars : DEFAULT_MAX_CHARS,
     maxEntries: Number.isInteger(config.maxEntries) && config.maxEntries > 0 ? Math.min(config.maxEntries, 8) : DEFAULT_MAX_ENTRIES,
+    maxChunks: Number.isSafeInteger(config.maxChunksPerCheck) && config.maxChunksPerCheck > 0 ? Math.min(config.maxChunksPerCheck, 8) : DEFAULT_MAX_CHUNKS,
     reasoningEffort: typeof config.reasoningEffort === 'string' && config.reasoningEffort.trim() ? config.reasoningEffort.trim() : undefined,
     fixedModel: config.model && typeof config.model === 'object' && config.model.provider && config.model.model
       ? { provider: String(config.model.provider), model: String(config.model.model) }
       : undefined,
     dryRun: config.dryRun === true,
+    autoMaintain: config.autoMaintain !== false,
   }
   const pending = new Map()
   const inFlight = new Map()
+  const maintenanceOffsets = new Map()
+  const blockedMaintenance = new Map()
 
   function keyOf(sessionId, turn) { return sessionId + '#' + turn }
 
@@ -417,16 +459,18 @@ export function createBackgroundRunner(ctx, config = {}) {
     return true
   }
 
-  async function collectDecision(job, transcript) {
+  async function collectDecision(job, transcript, isChunk) {
     const prompts = await readTextIfPresent(options.promptPath)
     const promptBody = prompts && prompts.length ? prompts : FALLBACK_PROMPT
     const promptHash = createHash('sha256').update(promptBody, 'utf8').digest('hex').slice(0, 16)
     const fallback = !(prompts && prompts.length)
     const rootText = (await readTextIfPresent(path.join(agentsHome(), 'AGENTS.md'))) || ''
-    const rows = parseIndexRows(rootText).map((row) => ({ topic: row.path, label: row.label, keywords: row.keywords }))
+    const rows = parseIndexRows(rootText).filter(row => !isArchiveTopic(row.path.split(/[\\/]/).at(-1)))
+      .map((row) => ({ topic: row.path, label: row.label, keywords: row.keywords }))
     const model = options.fixedModel || job.model
     if (!model || !model.provider || !model.model) throw new Error('no-model-selection')
     const payload = '会话材料：\n' + transcript + '\n\n现有主题索引：\n' + JSON.stringify(rows)
+      + (isChunk ? '\n\n这是按顺序取出的一个材料块，只判断此块中有充分依据的内容，不推断块外内容。' : '')
       + '\n\n按系统提示输出 JSON，至多 ' + options.maxEntries + ' 项。'
     const chunks = []
     for await (const chunk of ctx.llm.stream({
@@ -459,50 +503,105 @@ export function createBackgroundRunner(ctx, config = {}) {
     }
   }
 
-  async function runJob(job, end) {
+  async function maintain(scopes, job, touched = []) {
+    const destinations = new Map()
+    const getKey = row => JSON.stringify([row.scope, row.root])
+    const sharedRoot = agentsHome(), protectedRoot = dshHome()
+    for (const row of touched) destinations.set(getKey(row), { ...row, sharedRoot, protectedRoot, scan: false })
+    for (const row of [scopes?.shared, scopes?.project].filter(Boolean)) {
+      const key = getKey(row)
+      destinations.set(key, { ...destinations.get(key), ...row, scan: true })
+    }
+    for (const [key, scope] of destinations) {
+      const coordinate = { event: 'memory-maintenance', sessionId: job.session.id, turn: job.turn, scope: scope.scope }
+      const record = (result) => {
+        const id = key + '#' + result.target
+        if (result.outcome === 'maintenance-blocked') {
+          const since = blockedMaintenance.get(id)
+          if (since?.reason === result.reasonCode && Date.now() - since.at < 60 * 60 * 1000) return
+          blockedMaintenance.set(id, { reason: result.reasonCode, at: Date.now() })
+          if (blockedMaintenance.size > 128) blockedMaintenance.delete(blockedMaintenance.keys().next().value)
+        } else blockedMaintenance.delete(id)
+        audit({ ...coordinate, ...result })
+      }
+      try {
+        const { results, nextOffset } = await maintainMemoryScope({ ...scope, offset: maintenanceOffsets.get(key) || 0 })
+        maintenanceOffsets.delete(key)
+        maintenanceOffsets.set(key, nextOffset)
+        if (maintenanceOffsets.size > 64) maintenanceOffsets.delete(maintenanceOffsets.keys().next().value)
+        for (const result of results) record(result)
+      } catch (error) {
+        if (error?.code !== 'ENOENT') record({ outcome: 'maintenance-blocked', target: 'AGENTS.md',
+          reasonCode: error?.code === 'protected-root' ? 'protected-root' : 'maintenance-io', actions: [] })
+      }
+    }
+  }
+
+  async function runJob(job, end, touched) {
     const started = Date.now()
     const report = { event: 'finished', sessionId: job.session.id, turn: job.turn, kind: job.kind, actions: [], errors: [] }
     try {
       if (!isMainMemorySession(job.session)) throw new Error('subagent-session-denied')
-      const transcript = await collectTranscript(job, end, options.maxChars)
-      if (transcript.reasonCode) {
+      const scopes = jobScopes(job.cwd)
+      if (completedTurnEnd(end, job.turn) && options.autoMaintain && !options.dryRun) await maintain(scopes, job, touched)
+      const start = await transcriptStart(job, end)
+      if (start.reasonCode || options.maxChars < 5) {
         report.outcome = 'skipped'
-        report.reasonCode = transcript.reasonCode
+        report.reasonCode = start.reasonCode || 'chunk-size-too-small'
         return
       }
-      report.checkedFrom = transcript.from
-      report.transcriptChars = transcript.text.length
-      const collected = await collectDecision(job, transcript.text)
-      report.model = collected.model
-      report.promptHash = collected.promptHash
-      report.fallback = collected.fallback
-      if (collected.decision.skip) {
-        report.decision = 'model-skip'
-        report.outcome = 'no-new'
-        report.reason = collected.decision.reason || ''
-      } else {
-        report.decision = 'model-entries'
-        if (collected.decision.entries.length > options.maxEntries) {
-          report.outcome = 'skipped'
-          report.reasonCode = 'entry-limit'
-          return
-        }
-        const plans = collected.decision.entries.map(planEntry)
-        for (const plan of plans) {
-          try {
-            const result = await applyEntry(plan, { cwd: job.cwd, when: job.when }, options)
-            report.actions.push(result)
-            if (result.error) report.errors.push(result.error + ':' + plan.topic)
-          } catch (error) {
-            report.errors.push(String(error && error.message))
+      if (start.resumed) report.resumed = true
+      let checked = 0
+      let proposedEntries = false
+      for await (const chunk of transcriptChunks(job.session, start.cursor, end.seq, options.maxChars)) {
+        report.checkedFrom ??= chunk.from.seq
+        report.transcriptChars = (report.transcriptChars || 0) + chunk.text.length
+        const collected = await collectDecision(job, chunk.text, Boolean(chunk.next || start.resumed || checked))
+        report.model = collected.model
+        report.promptHash = collected.promptHash
+        report.fallback = collected.fallback
+        if (collected.decision.skip) {
+          report.reason = collected.decision.reason || ''
+        } else {
+          proposedEntries = true
+          if (collected.decision.entries.length > options.maxEntries) {
+            report.outcome = 'skipped'
+            report.reasonCode = 'entry-limit'
+            return
+          }
+          for (const plan of collected.decision.entries.map(planEntry)) {
+            try {
+              report.actions.push(...await applyEntry(plan, job, options, scopes))
+            } catch (error) {
+              report.errors.push(String(error && error.message))
+            }
+          }
+          if (report.errors.length) {
+            report.outcome = report.actions.some(isWrittenAction) ? 'partial' : 'error'
+            return
           }
         }
-        const wrote = report.actions.some(isWrittenAction)
-        report.outcome = report.errors.length ? (wrote ? 'partial' : 'error')
-          : options.dryRun ? 'dry-run' : wrote ? 'written' : 'unchanged'
+        checked++
+        if (chunk.next && !options.dryRun && !audit({ event: 'chunk-checked', sessionId: job.session.id,
+          turn: job.turn, windowThrough: end.seq, next: chunk.next, transcriptChars: chunk.text.length })) {
+          throw new Error('cannot persist checked chunk cursor')
+        }
+        report.chunksChecked = checked
+        if (!chunk.next) {
+          report.decision = proposedEntries ? 'model-entries' : 'model-skip'
+          report.outcome = options.dryRun ? 'dry-run' : report.actions.some(isWrittenAction) ? 'written'
+            : proposedEntries ? 'unchanged' : 'no-new'
+          if (!options.dryRun && isCompletedReport(report)) report.checkedThrough = end.seq
+          return
+        }
+        if (checked >= options.maxChunks) {
+          report.outcome = options.dryRun ? 'dry-run' : 'pending'
+          report.reasonCode = 'chunk-limit'
+          return
+        }
       }
-      // The audit is the durable cursor. Do not promote an empty, trimmed, failed, or previewed window.
-      if (!options.dryRun && isCompletedReport(report)) report.checkedThrough = end.seq
+      report.outcome = 'skipped'
+      report.reasonCode = 'empty-transcript'
     } catch (error) {
       report.outcome = report.actions.some(isWrittenAction) ? 'partial' : 'error'
       report.errors.push(String(error && error.message))
@@ -520,13 +619,17 @@ export function createBackgroundRunner(ctx, config = {}) {
 
   ctx.on('session/event', (session, event) => {
     if (!session?.id || event?.type !== 'turn/end') return
-    const key = keyOf(session.id, event.data?.turn)
+    const turn = event.data?.turn
+    const key = keyOf(session.id, turn)
     const job = pending.get(key)
-    if (!job) return
+    const touched = takeMemoryWrites(session.id, turn)
+    const maintainOnly = options.enabled && options.autoMaintain && !options.dryRun && touched.length > 0 &&
+      isMainMemorySession(session) && completedTurnEnd(event, turn)
+    if (!job && !maintainOnly) return
     pending.delete(key)
     // Jobs for different Sessions can overlap; a Session must settle its prior cursor first.
     const previous = inFlight.get(session.id) || Promise.resolve()
-    const running = previous.then(() => runJob(job, event)).catch((error) => {
+    const running = previous.then(() => job ? runJob(job, event, touched) : maintain(undefined, { session, turn }, touched)).catch((error) => {
       ctx.logger?.warn?.('[' + NS + '] job finalization failed: ' + String(error))
     })
     inFlight.set(session.id, running)

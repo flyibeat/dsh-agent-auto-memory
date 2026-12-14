@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import { writeProjectMemory, revisionOf, validateProjectPath } from './project-memory-store.mjs'
 import { assertMainMemoryWriter } from './memory-scope.mjs'
 import { auditToolWrite } from './tool-audit.mjs'
+import { noteMemoryWrite } from './memory-maintenance.mjs'
 
 export const inject = ['tools']
 let queue = Promise.resolve()
@@ -99,6 +100,7 @@ export function applyProjectMemoryTool(ctx, config = {}) {
     },
     async execute(args, exec) {
       assertMainMemoryWriter(exec)
+      const coordinate = auditScope(exec)
       const run = () => {
         validateProjectPath(args?.path)
         let root = fixedRoot
@@ -121,8 +123,9 @@ export function applyProjectMemoryTool(ctx, config = {}) {
       const current = queue.then(run, run)
       queue = current.then(() => undefined, () => undefined)
       const value = await current
+      noteMemoryWrite(coordinate, 'project', value.root, [value.path])
       // A project write is a memory write too: the panel must show it.
-      auditToolWrite({ event: 'inline-write', ...auditScope(exec), tool: 'write_project_memory', path: value && value.path,
+      auditToolWrite({ event: 'inline-write', ...coordinate, tool: 'write_project_memory', path: value && value.path,
         root: value && value.root, bytes: value && value.bytes, operation: value && value.operation })
       return value
     },

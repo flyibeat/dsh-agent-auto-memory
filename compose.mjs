@@ -20,7 +20,6 @@ const STOP = new Set((
 const INDEX_HEADING_LINE = /^##\s+(?:\d+(?:\.\d+)*[.、]?\s*)?主题索引(?:[（(][^）)]*[）)])?\s*$/
 const INDEX_ROW_LINE = /^\|\s*([^|]+?)\s*\|\s*\x60([^\x60]+)\x60\s*\|\s*([^|]*?)\s*\|\s*$/
 const H2_LINE = /^##\s+(.+?)\s*$/
-const H2_ANY = /^##\s+/
 
 /** Split keyword text on Chinese/ASCII separators. */
 export function splitKeywords(value) {
@@ -112,32 +111,58 @@ export function buildEntry(title, body, tags, when) {
   return lines.join('\n').replace(/[ \t\r\n]+$/, '') + '\n'
 }
 
-/** Split a topic body into {title, body} entries on level-2 headings. */
-export function splitEntries(text) {
-  const lines = String(text || '').split('\n')
-  const marks = []
-  for (let i = 0; i < lines.length; i++) {
-    const m = H2_LINE.exec(lines[i])
-    if (m) marks.push({ index: i, title: m[1] })
+/** Original-text offsets of headings outside fenced code and HTML comments. */
+export function markdownHeadings(text) {
+  const headings = [], plain = []
+  let fence, inComment = false
+  for (const match of text.matchAll(/[^\r\n]*(?:\r\n|[\r\n]|$)/g)) {
+    const raw = match[0].replace(/[\r\n]+$/, '')
+    const delimiter = /^ {0,3}(\x60{3,}|~{3,})(.*)$/.exec(raw)
+    if (fence) {
+      if (delimiter && delimiter[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim()) fence = undefined
+      continue
+    }
+    if (!inComment && delimiter) { fence = delimiter[1]; continue }
+    let line = raw
+    if (inComment) {
+      const end = line.indexOf('-->')
+      if (end < 0) continue
+      inComment = false
+      // The comment's opening content is not a structural heading.
+      continue
+    }
+    line = line.replace(/<!--.*?-->/g, '')
+    const comment = line.indexOf('<!--')
+    if (comment >= 0) { inComment = true; line = line.slice(0, comment) }
+    const heading = /^(#{1,6})[ \t]+(.+?)\s*$/.exec(line)
+    if (heading) headings.push({ offset: match.index, level: heading[1].length, title: heading[2], raw })
+    if (!inComment && line === raw) plain.push(match.index)
   }
-  const out = []
-  for (let i = 0; i < marks.length; i++) {
-    const end = i + 1 < marks.length ? marks[i + 1].index : lines.length
-    out.push({ title: marks[i].title, body: lines.slice(marks[i].index + 1, end).join('\n').trim() })
-  }
-  return out
+  return { headings, plain, balanced: !fence && !inComment }
 }
 
-/** Insert rendered blocks before the first level-2 heading (or at the end). */
+export function topicBlocks(text) {
+  const { headings, balanced } = markdownHeadings(text)
+  const starts = headings.filter(h => h.level === 2)
+  const first = starts[0]?.offset ?? text.length
+  const blocks = starts.map((h, i) => ({ ...h, text: text.slice(h.offset, starts[i + 1]?.offset ?? text.length) }))
+  return { prefix: text.slice(0, first), blocks, balanced: balanced && !headings.some(h => h.level === 1 && h.offset > first) }
+}
+
+export function splitEntries(text) {
+  return topicBlocks(String(text || '')).blocks.map(b => ({ title: b.title, body: b.text.slice(b.raw.length).trim() }))
+}
+
+export function lineEnding(text) { return text.match(/\r\n|\n/)?.[0] || '\n' }
+
+/** Insert rendered blocks without rewriting existing bytes or mixing line endings. */
 export function insertTopicBlocks(text, blocks) {
-  const lines = String(text || '').split('\n')
-  let pos = lines.length
-  for (let i = 0; i < lines.length; i++) if (H2_ANY.test(lines[i])) { pos = i; break }
-  const head = lines.slice(0, pos).join('\n').replace(/[ \t\r\n]+$/, '')
-  const tail = lines.slice(pos).join('\n').replace(/^\n+/, '')
-  let out = head + '\n\n' + blocks.map((b) => b.replace(/[ \t\r\n]+$/, '')).join('\n\n') + '\n'
-  if (tail) out += '\n' + tail
-  return out
+  const { prefix, balanced } = topicBlocks(text)
+  if (!balanced) throw new Error('cannot append to an ambiguous Markdown topic')
+  const eol = lineEnding(text)
+  const gap = !prefix || prefix.endsWith(eol + eol) ? '' : prefix.endsWith(eol) ? eol : eol + eol
+  const additions = blocks.map(b => b.replace(/[ \t\r\n]+$/, '').replace(/\r?\n/g, eol)).join(eol + eol)
+  return prefix + gap + additions + eol + (prefix.length < text.length ? eol + text.slice(prefix.length) : '')
 }
 
 /** Empty topic skeleton used when the target file does not exist yet. */
@@ -194,38 +219,41 @@ export function composeTopic(options) {
     prior.push({ title: entry.title, body: entry.body || '' })
   }
   if (!planned.length) return { changed: false, reason: 'no-new', text, skipped }
-  if (prior.length > limits.entries) throw new Error('主题长文已有 ' + prior.length + ' 条，超过条目上限 ' + limits.entries)
   const next = insertTopicBlocks(text, planned.map((e) => buildEntry(e.title, e.body, e.tags, when)))
-  if (Buffer.byteLength(next, 'utf8') > limits.bytes) throw new Error('主题长文超预算，未写盘')
+  if (limits && topicBlocks(next).blocks.length > limits.entries) throw new Error('主题长文超过条目上限 ' + limits.entries)
+  if (limits && Buffer.byteLength(next, 'utf8') > limits.bytes) throw new Error('主题长文超预算，未写盘')
   return { changed: true, text: next, planned, skipped }
 }
 
 const INDEX_HEADING_NONGLobal = INDEX_HEADING_LINE
 
-/** Locate topic-index sections as line ranges. */
+/** Locate topic-index sections as line ranges, ignoring example tables inside code. */
 export function indexSections(text) {
-  const lines = String(text || '').split('\n')
-  const out = []
-  for (let i = 0; i < lines.length; i++) {
-    if (!INDEX_HEADING_NONGLobal.test(lines[i])) continue
-    let end = lines.length
-    for (let j = i + 1; j < lines.length; j++) if (H2_ANY.test(lines[j])) { end = j; break }
-    out.push({ start: i, end, content: lines.slice(i + 1, end).join('\n') })
-    i = end - 1
-  }
-  return out
+  const source = String(text || '')
+  const lines = source.split('\n')
+  const starts = []
+  let offset = 0
+  for (const line of lines) { starts.push(offset); offset += line.length + 1 }
+  const scan = markdownHeadings(source)
+  const visible = new Set(scan.plain)
+  const positions = scan.headings.filter(h => h.level <= 2)
+  return positions.flatMap((heading, i) => {
+    if (!INDEX_HEADING_NONGLobal.test(heading.raw)) return []
+    const start = starts.indexOf(heading.offset)
+    if (start < 0) return []
+    const end = positions[i + 1] ? starts.indexOf(positions[i + 1].offset) : lines.length
+    if (end <= start) return []
+    const rowLines = []
+    for (let j = start + 1; j < end; j++) if (visible.has(starts[j])) rowLines.push({ index: j, text: lines[j] })
+    return [{ start, end, at: starts[start + 1] ?? source.length, rowLines, content: rowLines.map(row => row.text).join('\n') }]
+  })
 }
 
 export function parseIndexRows(text) {
-  const rows = []
-  for (const section of indexSections(text)) {
-    for (const line of section.content.split('\n')) {
-      const m = INDEX_ROW_LINE.exec(line)
-      if (!m) continue
-      rows.push({ label: m[1].trim(), path: m[2].trim(), keywords: m[3].trim(), items: splitKeywords(m[3]) })
-    }
-  }
-  return rows
+  return indexSections(text).flatMap(section => section.rowLines.flatMap(({ text }) => {
+    const m = INDEX_ROW_LINE.exec(text)
+    return m ? [{ label: m[1].trim(), path: m[2].trim(), keywords: m[3].trim(), items: splitKeywords(m[3]) }] : []
+  }))
 }
 
 function rowMatches(rowPath, prefix, filename) {
@@ -235,35 +263,32 @@ function rowMatches(rowPath, prefix, filename) {
   return row === expected || row.endsWith('/' + expected)
 }
 
-/** Add exactly one topic row to the root index; idempotent. */
+/** Add exactly one topic row and preserve all other text and its original separators. */
 export function ensureIndex(rootText, label, filename, keywords, prefix = 'topics/') {
-  const sections = indexSections(rootText)
+  const source = String(rootText || '')
+  const eol = lineEnding(source)
+  const sections = indexSections(source)
   if (sections.length > 1) throw new Error('发现多个主题索引段；先合并再写入')
-  for (const row of parseIndexRows(rootText)) {
-    if (rowMatches(row.path, prefix, filename)) return { text: rootText, changed: false }
-  }
+  if (parseIndexRows(source).some(row => rowMatches(row.path, prefix, filename))) return { text: source, changed: false }
   const cleanLabel = String(label || '').trim()
-  if (!cleanLabel || cleanLabel.includes('|') || cleanLabel.includes('\n')) throw new Error('主题名不合法')
+  if (!cleanLabel || /[|\r\n]/.test(cleanLabel)) throw new Error('主题名不合法')
   const { normalized } = validateKeywords(keywords || cleanLabel)
   const row = '| ' + cleanLabel + ' | \x60' + String(prefix) + filename + '\x60 | ' + normalized + ' |'
-  if (!sections.length) {
-    const tail = String(rootText || '').replace(/[ \t\r\n]+$/, '')
-    return { text: tail + '\n\n' + TOPIC_INDEX_HEADING + '\n\n| 主题 | 文件 | 关键词 |\n|---|---|---|\n' + row + '\n', changed: true }
-  }
-  const lines = String(rootText || '').split('\n')
+  if (Buffer.byteLength(row, 'utf8') > KEYWORD_MAX_BYTES) throw new Error('索引行超过字节上限')
+  const table = ['| 主题 | 文件 | 关键词 |', '|---|---|---|', row].join(eol) + eol
+  const paragraph = (head) => !head || head.endsWith(eol + eol) ? '' : head.endsWith(eol) ? eol : eol + eol
+  if (!sections.length) return { text: source + paragraph(source) + TOPIC_INDEX_HEADING + eol + eol + table, changed: true }
   const section = sections[0]
-  const hasSeparator = section.content.split('\n').some((line) => /^\|\s*-{3,}/.test(line))
+  const hasSeparator = section.rowLines.some(line => /^\|\s*-{3,}/.test(line.text))
   if (!hasSeparator) {
-    lines.splice(section.start + 1, 0, '', '| 主题 | 文件 | 关键词 |', '|---|---|---|', row)
-  } else {
-    let insertAt = section.end
-    for (let i = section.start + 1; i < section.end; i++) {
-      if (INDEX_ROW_LINE.test(lines[i])) insertAt = i + 1
-      else if (/^\|\s*-{3,}/.test(lines[i])) insertAt = i + 1
-    }
-    lines.splice(insertAt, 0, row)
+    const head = source.slice(0, section.at)
+    return { text: head + paragraph(head) + table + eol + source.slice(section.at), changed: true }
   }
-  return { text: lines.join('\n'), changed: true }
+  const last = section.rowLines.filter(line => INDEX_ROW_LINE.test(line.text) || /^\|\s*-{3,}/.test(line.text)).at(-1)
+  const lines = source.split('\n')
+  const at = last.index + 1 >= lines.length ? source.length : lines.slice(0, last.index + 1).join('\n').length + 1
+  const head = source.slice(0, at)
+  return { text: head + (head.endsWith('\n') ? '' : eol) + row + eol + source.slice(at), changed: true }
 }
 
 /** Budget source line: mem-budget root-kb=.. longdoc-kb=.. longdoc-entries=.. */
