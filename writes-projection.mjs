@@ -39,6 +39,11 @@ const recordSchema = z.object({
   outcome: z.string(),
   ms: z.number().optional(),
   model: z.string().optional(),
+  provider: z.string().optional(),
+  modelFallback: z.boolean().optional(),
+  modelRequestFailed: z.boolean().optional(),
+  preferredModel: z.string().optional(),
+  modelFallbackReason: z.string().optional(),
   actions: z.array(actionSchema),
   /** A check that concluded without a write, so the panel can say so. */
   check: z.string().optional(),

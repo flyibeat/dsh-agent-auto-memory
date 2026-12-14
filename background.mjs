@@ -14,6 +14,7 @@ import { isArchiveTopic, maintainMemoryScope, takeMemoryWrites, writeBudgetedEnt
 import { findProjectRoot } from './project-memory-tool.mjs'
 import { isMainMemorySession } from './memory-scope.mjs'
 import { parseIndexRows } from './compose.mjs'
+import { decide, modelPlan, modelSummary, setting } from './model-policy.mjs'
 
 export const name = 'agent-auto-memory-background'
 
@@ -23,7 +24,7 @@ let activeRunner = null
 export function backgroundRunner() { return activeRunner }
 
 const NS = 'agent-auto-memory-background'
-const BUILD = 'bg-checkpoint-chunks-v1'
+const BUILD = 'bg-model-fallback-v1'
 
 import { receiptEnabled } from './settings-state.mjs'
 
@@ -392,7 +393,12 @@ export function parseDecision(text) {
     throw new Error('后台模型返回的不是合法 JSON：' + String(error && error.message))
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('后台模型返回结构不合法')
-  if (value.skip === true) return { skip: true, reason: String(value.reason || '') }
+  if (value.skip === true) {
+    if (value.entries !== undefined && (!Array.isArray(value.entries) || value.entries.length)) {
+      throw new Error('后台模型同时跳过并提供了写入条目')
+    }
+    return { skip: true, reason: String(value.reason || '') }
+  }
   if (!Array.isArray(value.entries) || !value.entries.length) throw new Error('后台模型未明确跳过，也未提供可写入条目')
   return { skip: false, entries: value.entries }
 }
@@ -400,11 +406,12 @@ export function parseDecision(text) {
 /** Validate one model-proposed entry into a write plan. */
 export function planEntry(entry) {
   if (!entry || typeof entry !== 'object') throw new Error('条目不是对象')
-  const title = String(entry.title || '').trim()
+  if (entry.scope !== undefined && !['personal', 'project'].includes(entry.scope)) throw new Error('条目归属无效')
+  const title = typeof entry.title === 'string' ? entry.title.trim() : ''
   if (!title) throw new Error('条目缺 title')
-  const body = String(entry.body || '').trim()
+  const body = typeof entry.body === 'string' ? entry.body.trim() : ''
   if (!body) throw new Error('条目缺 body')
-  const topic = String(entry.topic || '').trim()
+  const topic = typeof entry.topic === 'string' ? entry.topic.trim() : ''
   if (!topic || !topic.endsWith('.md') || topic.includes('/') || topic.includes('\\') || topic.includes('..')) {
     throw new Error('topic 必须是单个 .md 文件名：' + topic)
   }
@@ -437,10 +444,6 @@ export function createBackgroundRunner(ctx, config = {}) {
     maxChars: Number.isSafeInteger(config.maxTranscriptChars) && config.maxTranscriptChars > 0 ? config.maxTranscriptChars : DEFAULT_MAX_CHARS,
     maxEntries: Number.isInteger(config.maxEntries) && config.maxEntries > 0 ? Math.min(config.maxEntries, 8) : DEFAULT_MAX_ENTRIES,
     maxChunks: Number.isSafeInteger(config.maxChunksPerCheck) && config.maxChunksPerCheck > 0 ? Math.min(config.maxChunksPerCheck, 8) : DEFAULT_MAX_CHUNKS,
-    reasoningEffort: typeof config.reasoningEffort === 'string' && config.reasoningEffort.trim() ? config.reasoningEffort.trim() : undefined,
-    fixedModel: config.model && typeof config.model === 'object' && config.model.provider && config.model.model
-      ? { provider: String(config.model.provider), model: String(config.model.model) }
-      : undefined,
     dryRun: config.dryRun === true,
     autoMaintain: config.autoMaintain !== false,
   }
@@ -454,12 +457,13 @@ export function createBackgroundRunner(ctx, config = {}) {
   function schedule({ session, turn, kind, cwd, model }) {
     if (!options.enabled || options.delivery !== 'background') return false
     if (!isMainMemorySession(session)) return false
-    pending.set(keyOf(session.id, turn), { session, turn, kind, cwd, model, when: new Date().toISOString().slice(0, 10) })
+    const plan = modelPlan(config, model)
+    pending.set(keyOf(session.id, turn), { session, turn, kind, cwd, plan, when: new Date().toISOString().slice(0, 10) })
     audit({ event: 'scheduled', sessionId: session.id, turn, kind })
     return true
   }
 
-  async function collectDecision(job, transcript, isChunk) {
+  async function collectDecision(job, transcript, isChunk, report) {
     const prompts = await readTextIfPresent(options.promptPath)
     const promptBody = prompts && prompts.length ? prompts : FALLBACK_PROMPT
     const promptHash = createHash('sha256').update(promptBody, 'utf8').digest('hex').slice(0, 16)
@@ -467,25 +471,32 @@ export function createBackgroundRunner(ctx, config = {}) {
     const rootText = (await readTextIfPresent(path.join(agentsHome(), 'AGENTS.md'))) || ''
     const rows = parseIndexRows(rootText).filter(row => !isArchiveTopic(row.path.split(/[\\/]/).at(-1)))
       .map((row) => ({ topic: row.path, label: row.label, keywords: row.keywords }))
-    const model = options.fixedModel || job.model
-    if (!model || !model.provider || !model.model) throw new Error('no-model-selection')
+    report.promptHash = promptHash
+    report.fallback = fallback // Prompt source only; model fallback is recorded independently.
     const payload = '会话材料：\n' + transcript + '\n\n现有主题索引：\n' + JSON.stringify(rows)
       + (isChunk ? '\n\n这是按顺序取出的一个材料块，只判断此块中有充分依据的内容，不推断块外内容。' : '')
       + '\n\n按系统提示输出 JSON，至多 ' + options.maxEntries + ' 项。'
-    const chunks = []
-    for await (const chunk of ctx.llm.stream({
-      provider: model.provider,
-      model: model.model,
-      reasoningEffort: options.reasoningEffort,
+    return decide(ctx.llm, job.plan, {
       system: promptBody,
       messages: [{ role: 'user', content: [{ type: 'text', text: payload }] }],
       purpose: 'memory-checkpoint',
-    })) {
-      if (chunk && chunk.type === 'text-delta') chunks.push(chunk.text)
+    }, text => {
+      const decision = parseDecision(text)
+      if (decision.skip) return decision
+      if (decision.entries.length > options.maxEntries) throw new Error('entry-limit')
+      // Plan every entry before writing any of them. Only validation failures can trigger a retry.
+      return { skip: false, entries: decision.entries.map(planEntry) }
+    }, report)
+  }
+
+  async function recordModel(report) {
+    try {
+      const label = modelSummary(report)
+      if (!label || label === setting(config.lastModel) || !ctx.settings?.update) return
+      await ctx.settings.update(NS, { lastModel: label })
+    } catch {
+      audit({ event: 'last-model-error', reason: 'settings-update-failed' })
     }
-    const text = chunks.join('')
-    const decision = parseDecision(text)
-    return { decision, promptHash, fallback, model }
   }
 
   async function recordLastWrite(report) {
@@ -556,20 +567,12 @@ export function createBackgroundRunner(ctx, config = {}) {
       for await (const chunk of transcriptChunks(job.session, start.cursor, end.seq, options.maxChars)) {
         report.checkedFrom ??= chunk.from.seq
         report.transcriptChars = (report.transcriptChars || 0) + chunk.text.length
-        const collected = await collectDecision(job, chunk.text, Boolean(chunk.next || start.resumed || checked))
-        report.model = collected.model
-        report.promptHash = collected.promptHash
-        report.fallback = collected.fallback
-        if (collected.decision.skip) {
-          report.reason = collected.decision.reason || ''
+        const decision = await collectDecision(job, chunk.text, Boolean(chunk.next || start.resumed || checked), report)
+        if (decision.skip) {
+          report.reason = decision.reason || ''
         } else {
           proposedEntries = true
-          if (collected.decision.entries.length > options.maxEntries) {
-            report.outcome = 'skipped'
-            report.reasonCode = 'entry-limit'
-            return
-          }
-          for (const plan of collected.decision.entries.map(planEntry)) {
+          for (const plan of decision.entries) {
             try {
               report.actions.push(...await applyEntry(plan, job, options, scopes))
             } catch (error) {
@@ -612,6 +615,7 @@ export function createBackgroundRunner(ctx, config = {}) {
       if (written.length && deliveryOn) queueReceipts(report.sessionId, written)
       report.receipt = deliveryOn
       if (written.length) { try { await recordLastWrite(report) } catch {} }
+      if (report.modelAttempts && !options.dryRun) await recordModel(report)
       report.ms = Date.now() - started
       audit(report)
     }

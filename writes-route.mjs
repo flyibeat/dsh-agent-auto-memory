@@ -114,6 +114,8 @@ function toRecord(row) {
       reasonCode: String(row.reasonCode || ''), actions }
   }
   if (row.event !== 'finished') return undefined
+  const last = Array.isArray(row.modelAttempts) ? row.modelAttempts.at(-1) : undefined
+  const route = last || row.model
   const writes = Array.isArray(row.actions) ? row.actions.filter(isWrittenAction) : []
   const actions = writes.flatMap((action) => isWrittenAction(action.index) ? [action, action.index] : [action])
   let outcome = String(row.outcome || '')
@@ -132,7 +134,13 @@ function toRecord(row) {
     ...(Number.isSafeInteger(row.chunksChecked) && row.chunksChecked > 0 ? { chunksChecked: row.chunksChecked } : {}),
     ...(row.resumed === true ? { resumed: true } : {}),
     ...(Number.isFinite(row.ms) ? { ms: row.ms } : {}),
-    ...(row.model && row.model.model ? { model: String(row.model.model) } : {}),
+    ...(route?.model ? { model: String(route.model) } : {}),
+    ...(route?.provider ? { provider: String(route.provider) } : {}),
+    ...(last?.status === 'error' ? { modelRequestFailed: true } : {}),
+    ...(row.modelFallback && row.preferredModel ? {
+      modelFallback: true, preferredModel: row.preferredModel.provider + '/' + row.preferredModel.model,
+      modelFallbackReason: String(row.modelFallbackReason || 'unavailable'),
+    } : {}),
     actions: actions.map(actionRow),
   }
 }

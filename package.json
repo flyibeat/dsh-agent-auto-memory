@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-auto-memory",
-  "version": "1.6.14",
+  "version": "1.6.15",
   "description": "Main-session-only memory checkpoints with a three-user-turn interval, guarded transactional writers, and session-scoped project-root grants.",
   "type": "module",
   "main": "root-entry.js",
@@ -47,6 +47,8 @@
     "client.js",
     "settings-state.mjs",
     "background.mjs",
+    "model-policy.mjs",
+    "test-model-policy.mjs",
     "background-entry.js",
     "compose.mjs",
     "memory-transaction.mjs",
@@ -96,7 +98,8 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-client-ui-settings"
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-api-remotes"
       ]
     },
     "bundle": {
@@ -115,6 +118,6 @@
     "zod": "^4.6.6"
   },
   "scripts": {
-    "test": "node --test test-main-session.mjs test-offline.mjs test-background-chunks.mjs test-memory-maintenance.mjs && node test-compose.mjs && node test-client.mjs && node test-background.mjs && node test-background-e2e.mjs && node test-receipts-persist.mjs && node test-root.mjs && node test-writer.mjs && node test-project-writer.mjs && node test-workspace-grant.mjs && node test-integration.mjs && node test-writes-route.mjs && node test-writes-projection.mjs && node test-tool-audit.mjs && node test-receipt-delivery.mjs && node test-engines.mjs"
+    "test": "node --test test-main-session.mjs test-offline.mjs test-background-chunks.mjs test-model-policy.mjs test-memory-maintenance.mjs && node test-compose.mjs && node test-client.mjs && node test-background.mjs && node test-background-e2e.mjs && node test-receipts-persist.mjs && node test-root.mjs && node test-writer.mjs && node test-project-writer.mjs && node test-workspace-grant.mjs && node test-integration.mjs && node test-writes-route.mjs && node test-writes-projection.mjs && node test-tool-audit.mjs && node test-receipt-delivery.mjs && node test-engines.mjs"
   }
 }

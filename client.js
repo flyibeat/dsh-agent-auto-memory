@@ -6,69 +6,159 @@ window.__ModuleLoader__.load({
     Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });
     var react = require("react");
     var h = react.createElement;
-    var NS = "agent-auto-memory";
-    var BUNDLE = "dsh-agent-auto-memory";
-    var ENTRY = "agent-auto-memory-root";
-    var SEAT = "plugins.bundle.config";
+    var BUNDLE = 'dsh-agent-auto-memory';
+    var SEAT = 'plugins.bundle.config';
+    var column = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '6px' };
+    var note = { fontSize: '12px', lineHeight: 1.5, opacity: 0.78, overflowWrap: 'anywhere' };
+    var row = { display: 'flex', alignItems: 'center', gap: '8px' };
+    var field = { width: '100%', minWidth: 0, boxSizing: 'border-box', font: 'inherit', color: 'inherit',
+      background: 'transparent', padding: '6px 8px', border: '1px solid color-mix(in srgb, currentColor 25%, transparent)', borderRadius: '6px' };
 
-    function usable(candidate) {
-      return candidate && typeof candidate.getSnapshot === "function" && typeof candidate.set === "function";
+    function routeKey(route) {
+      return route && route.provider && route.model ? JSON.stringify([route.provider, route.model]) : '';
     }
 
-    function collect(ctx) {
-      var out = [];
-      var forms = ctx.configForms;
-      if (!forms) console.log("[amem-card] configForms missing");
-      if (forms && typeof forms.get === "function") {
-        var ids = ["agent-auto-memory-checkpoint", ENTRY, NS, "agent-auto-memory-writer"];
-        for (var i = 0; i < ids.length; i += 1) {
-          try { var one = forms.get(ids[i]); if (usable(one)) out.push(one); } catch (e) {}
-        }
-        try {
-          var desc = forms.describe().getSnapshot();
-          var rows = (desc && desc.view && desc.view.namespaces) || [];
-          console.log("[amem-card] forms true, ns", JSON.stringify(rows.map(function (r) { return r.ns; })));
-          for (var j = 0; j < rows.length; j += 1) {
-            var id = rows[j].ns;
-            if (typeof id === "string" && id.indexOf("agent-auto-memory") === 0) {
-              try { var two = forms.get(id); if (usable(two)) out.push(two); } catch (e) {}
-            }
-          }
-        } catch (e) {}
-      }
-      var web = ctx.get && ctx.get("webUiSettings");
-      if (web && typeof web.bind === "function") {
-        try { var bound = web.bind({ namespace: NS }); if (usable(bound)) out.push(bound); } catch (e) {}
-      }
-      return out[0];
+    function useForm(form) {
+      return react.useSyncExternalStore(
+        react.useCallback(function (notify) { return form.subscribe(notify); }, [form]),
+        react.useCallback(function () { return form.getSnapshot(); }, [form]));
     }
 
-    function Card(props) {
-      var form = props.form;
-      var tick = react.useState(0);
-      var bump = tick[1];
+    // Host services return a catalog. The DSH Client Remote wraps it in a RemoteResult.
+    async function readCatalog(models) {
+      const reply = await models.catalog();
+      if (reply?.ok === false) throw new Error('catalog-request-failed');
+      const data = reply?.ok === true ? reply.value : reply;
+      if (!Array.isArray(data?.groups) || !data.groups.every(group =>
+        group?.id && Array.isArray(group.models) && group.models.every(model =>
+          model?.id && (model.reasoning == null || Array.isArray(model.reasoning.efforts))))) {
+        throw new Error('catalog-format');
+      }
+      return data;
+    }
+
+    function useCatalog(load, generation) {
+      var [catalog, setCatalog] = react.useState({ groups: [], loading: true });
       react.useEffect(function () {
-        if (!form || typeof form.subscribe !== "function") return undefined;
-        return form.subscribe(function () { bump(function (n) { return n + 1; }); });
-      }, [form]);
-      var snapshot = form && typeof form.getSnapshot === "function" ? form.getSnapshot() : undefined;
-      var value = (snapshot && snapshot.value) || {};
-      var enabled = value.receipt !== false;
-      var busy = !!form && !!snapshot && snapshot.status === "loading";
-      var toggle = function (event) {
-        var next = event.target.checked;
-        if (!form || typeof form.set !== "function") return;
-        try { form.set("receipt", next); } catch (e) {}
-      };
-      var hint = form
-        ? (busy ? "正在读取设置…" : "关闭后后台仍静默写入，只是不再在对话里留回执。")
-        : "设置服务未就绪：开关暂时不可用，回执仍按默认开启。";
-      return h("div", { style: { display: "flex", flexDirection: "column", gap: "6px", padding: "4px 0" } },
-        h("label", { style: { display: "flex", alignItems: "center", gap: "8px", cursor: form ? "pointer" : "default", opacity: form ? 1 : 0.6 } },
-          h("input", { type: "checkbox", checked: enabled, disabled: !form, onChange: toggle }),
-          h("span", null, "下一轮开头告知“已后台记入 …”")),
-        h("div", { style: { opacity: 0.65, fontSize: "12px" } }, hint),
-        value.lastWrite ? h("div", { style: { opacity: 0.8, fontSize: "12px" } }, "最近写入：" + value.lastWrite) : null);
+        var disposed = false;
+        setCatalog(previous => ({ ...previous, loading: true, failed: false }));
+        load().then(function (value) {
+          if (disposed) return;
+          const count = value.groups.reduce((total, group) => total + group.models.length, 0);
+          setCatalog({ groups: value.groups, count, partial: !!value.failures?.length });
+        }).catch(function (error) {
+          if (disposed) return;
+          // Never expose provider error bodies, or discard the last successful list on a failed refresh.
+          setCatalog(previous => ({ ...previous, loading: false, failed: true, badFormat: error?.message === 'catalog-format' }));
+        });
+        return function () { disposed = true; };
+      }, [load, generation]);
+      return catalog;
+    }
+
+    function modelLabel(record) {
+      if (!record.model) return '';
+      var route = (record.provider ? record.provider + '/' : '') + record.model + (record.modelRequestFailed ? '（请求失败）' : '');
+      if (!record.modelFallback) return route;
+      var causes = { 'rate-limit': '限流', timeout: '超时', 'invalid-output': '结果无效' };
+      return (record.preferredModel || '指定模型') + '（' + (causes[record.modelFallbackReason] || '不可用') + '）→ ' + route;
+    }
+
+    function Card({ background, checkpoint, load, chooseModel }) {
+      var bg = useForm(background);
+      var cp = useForm(checkpoint);
+      var [generation, reload] = react.useState(0);
+      var [saving, setSaving] = react.useState(false);
+      var [feedback, setFeedback] = react.useState(null);
+      var catalog = useCatalog(load, generation);
+      var value = bg.value || {};
+      var selected = routeKey(value.model);
+      var effort = value.reasoningEffort || '';
+      var locked = saving || bg.status !== 'ready' || !bg.writable;
+      var choices = [];
+      var efforts = new Map();
+      var found = false;
+      for (var group of catalog.groups) {
+        var items = [];
+        for (var model of group.models) {
+          var key = routeKey({ provider: group.id, model: model.id });
+          var label = model.name && model.name !== model.id ? model.name + ' · ' + model.id : model.id;
+          items.push(h('option', { key: key, value: key }, group.id + ' / ' + label));
+          if (key === selected) found = true;
+          if (!selected || key === selected) {
+            for (var item of model.reasoning?.efforts || []) efforts.set(item.id, item.name || item.id);
+          }
+        }
+        choices.push(h('optgroup', { key: group.id, label: group.name || group.id }, items));
+      }
+      async function save(label, action) {
+        setSaving(true);
+        setFeedback(null);
+        try {
+          if (!await action()) throw new Error('rejected');
+          setFeedback({ text: label + '已保存。' });
+        } catch {
+          setFeedback({ error: true, text: label + '未保存，请确认设置可写，刷新页面后重试。' });
+        } finally { setSaving(false); }
+      }
+      function changeModel(event) {
+        var key = event.target.value;
+        return save('提取模型', () => chooseModel(key, bg.revision));
+      }
+      var hint = bg.status === 'loading' ? '正在读取设置…'
+        : bg.status !== 'ready' ? '后台设置不可用，请确认自动记忆的后台组件已启用。'
+        : !bg.writable ? '当前连接无设置写入权限。'
+        : catalog.loading ? '正在读取 DSH 模型目录…'
+        : catalog.failed ? (catalog.badFormat ? '模型目录返回格式异常。' : '读取模型目录失败。')
+          + (catalog.count ? '仍显示上次加载的 ' + catalog.count + ' 个模型。' : '已保存的选择不变。') + '请点击「刷新列表」重试。'
+        : !catalog.count ? (catalog.partial ? '供应商目录暂不可用，请稍后刷新列表。' : 'DSH 当前未列出可选模型，请检查模型配置。')
+        : catalog.partial ? (selected && !found ? '部分供应商不可用，暂时无法确认已选模型。已保留原设置。' : '仅显示加载成功的供应商，部分模型暂不可用。')
+        : selected && !found ? '原模型不在当前目录中。可重新选择，或改为跟随会话。' : '';
+      return h('section', { 'aria-label': '自动记忆设置', style: { ...column, gap: '12px', padding: '4px 0' } },
+        h('div', { style: column },
+          h('div', { style: { ...row, flexWrap: 'wrap', justifyContent: 'space-between' } },
+            h('strong', null, '记忆提取模型',
+              catalog.count > 0 ? h('span', { style: note }, ' · ' + catalog.count + ' 个可选') : null),
+            h('button', { type: 'button', disabled: catalog.loading || saving, onClick: () => reload(n => n + 1) },
+              catalog.loading ? '刷新中…' : '刷新列表')),
+          h('select', { 'aria-label': '记忆提取模型', value: selected, disabled: locked || catalog.loading, onChange: changeModel, style: field },
+            h('option', { value: '' }, '跟随当前会话模型'),
+            selected && !found ? h('option', { value: selected, disabled: true }, value.model.provider + ' / ' + value.model.model + '（已保存）') : null,
+            choices),
+          selected ? h('div', { style: note }, '已选：' + value.model.provider + ' / ' + value.model.model) : null,
+          h('div', { style: note }, '更改即保存，仅影响本配置的后台记忆检查。切换模型会重置思考强度，不改变聊天模型。'),
+          hint ? h('div', { role: 'status', style: note }, hint) : null),
+        h('label', { style: column }, h('strong', null, '思考强度'),
+          h('select', { 'aria-label': '思考强度', value: effort, style: field,
+            disabled: locked || catalog.loading || (!efforts.size && !effort),
+            onChange: event => {
+              var id = event.target.value;
+              return save('思考强度', () => background.mutate([
+                { op: 'set', path: ['reasoningEffort'], value: id },
+              ], bg.revision));
+            } },
+            h('option', { value: '' }, '使用模型默认值'),
+            effort && !efforts.has(effort) ? h('option', { value: effort, disabled: true },
+              effort + (catalog.loading || catalog.failed ? '（已保存）' : '（不在目录中，不支持时使用默认值）')) : null,
+            Array.from(efforts, ([id, name]) => h('option', { key: id, value: id }, name === id ? id : name + ' · ' + id))),
+          !catalog.count ? h('span', { style: note }, catalog.loading ? '正在读取模型档位…' : '暂无可用模型，暂不能选择思考档位。')
+            : !efforts.size && (!selected || found) ? h('span', { style: note }, '未提供可选档位，使用模型默认值。')
+            : !selected ? h('span', { style: note }, '跟随会话时，仅对支持所选档位的模型生效。') : null),
+        h('div', { style: column },
+          h('label', { style: row }, h('input', { type: 'checkbox', checked: bg.status === 'ready' && value.fallbackToSession !== false, disabled: locked || !selected,
+            onChange: event => { var on = event.target.checked; return save('模型回退', () => background.set('fallbackToSession', on)); } }),
+            '指定模型不可用时回退到会话模型'),
+          h('div', { style: note }, '仅在指定模型时生效。回退会把同一材料发给会话模型，使用其默认档位；每次检查最多额外请求一次，可能产生费用。')),
+        h('label', { style: row }, h('input', { type: 'checkbox', checked: cp.status === 'ready' && cp.value?.receipt !== false,
+          disabled: saving || cp.status !== 'ready' || !cp.writable,
+          onChange: event => { var on = event.target.checked; return save('回执设置', () => checkpoint.set('receipt', on)); } }),
+          '下一轮开头告知已后台记入的内容'),
+        cp.status !== 'ready' || !cp.writable ? h('div', { style: note }, cp.status === 'loading' ? '正在读取回执设置…'
+          : cp.status === 'ready' ? '回执设置为只读。' : '回执设置不可用，请确认检查点组件已启用。') : null,
+        saving || feedback ? h('div', { role: feedback?.error ? 'alert' : 'status', style: feedback?.error ? { fontWeight: 600 } : note },
+          saving ? '正在保存…' : feedback.text) : null,
+        h('div', { style: note }, '最近使用模型：' + (bg.status === 'loading' ? '读取中…' : bg.status !== 'ready' ? '不可用' : value.lastModel || '暂无记录')),
+        cp.value?.lastWrite ? h('div', { style: note }, '最近写入：' + cp.value.lastWrite) : null);
     }
 
     var PANEL_SECTION = "conversation.session.panel.section";
@@ -297,6 +387,7 @@ window.__ModuleLoader__.load({
                         (stampLabel(record.at) || "—")
                         + (record.turn != null ? " · 第 " + record.turn + " 轮" : "")
                         + (record.sessionId ? " · " + String(record.sessionId).slice(0, 20) : "")),
+                      record.model ? h('div', { style: note }, '模型：' + modelLabel(record)) : null,
                       h("div", { style: { overflowWrap: "anywhere" } }, describe(record, true)));
                   })),
         h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
@@ -312,10 +403,20 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       var slots = ctx.slots;
       if (!slots || typeof slots.register !== "function") return;
-      var form;
-      try { form = collect(ctx); } catch (e) {}
-      console.log("[amem-card] form", !!form);
-      var inject = function () { return { form: form }; };
+      var background = ctx.configForms.get('agent-auto-memory-background');
+      var settings = {
+        background: background,
+        checkpoint: ctx.configForms.get('agent-auto-memory-checkpoint'),
+        load: function () { return readCatalog(ctx.remote.models); },
+        chooseModel: function (key, revision) {
+          var [provider, model] = key ? JSON.parse(key) : ['', ''];
+          return background.mutate([
+            { op: 'set', path: ['model'], value: { provider: provider, model: model } },
+            { op: 'set', path: ['reasoningEffort'], value: '' },
+          ], revision);
+        },
+      };
+      var inject = function () { return settings; };
       var dispose;
       var done = false;
       function seatReady() {
@@ -383,7 +484,7 @@ window.__ModuleLoader__.load({
     }
 
     exports.name = "agent-auto-memory-client";
-    exports.inject = ["slots", "configForms"];
+    exports.inject = ['slots', 'configForms', 'remote', 'remote.models'];
     exports.apply = apply;
     return module.exports;
   },

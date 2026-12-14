@@ -104,6 +104,10 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 
 把 checkpoint 的 `delivery` 设为 `background` 后，它在 `agent/turn-stopping` 只**调度**，真正的写盘由 background 组件在轮末之后独立跑（读转录 → 调模型 → 写盘），不占交付路径。
 
+在 **插件 → 自动记忆 → 记忆提取模型** 选择 DSH 已配置的供应商和模型，或保留「跟随当前会话模型」。设置只影响当前 profile 的后台检查，不改聊天模型或全局默认值。更改由宿主保存，从下次调度生效。切换模型会同时重置思考强度；没有对应档位时使用模型默认值。模型目录不可用时不会自行清空原选择。
+
+固定模型超时、不可用、限流或返回无效结果时，默认允许将同一块材料和索引交给调度时的会话模型，按其默认档位重试一次。两个供应商可能不同；如不希望跨供应商发送或增加费用，请关闭回退。多块任务回退后，剩余块继续使用会话模型，每次检查最多额外调用一次；同一路由、无可用会话模型、主动取消、读写或整理失败均不触发回退。重试仍失败时不推进失败块。
+
 **检查范围**：通过宿主读取已提交的会话事件，首次从本会话自有历史起点读，之后从已核实的检查进度接到触发轮末。不读普通分叉继承的历史，不向模型发送工具结果。材料过长时按顺序分块，优先保留完整消息，超长单条再按段落、句子或安全字符边界拆开；不丢头尾。每块检查成功且该写的已写才留可续查进度。达到单次块数上限，剩余部分留给后续触发；失败或重载只重查尚未确认的部分，整段确认前不标为检查完成。旧版有可核实的完成记录时，仍从该轮末接续；空材料或无法核实边界不会推进。只有已完成范围的模型判定均明确跳过才显示无需记忆。
 
 | 组件 | 配置项 | 说明 |
@@ -113,6 +117,9 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 | background | `receipt` | `next-turn`（默认）／`none` |
 | background | `promptPath` | 抽取提示词路径，默认 `$DSH_HOME/skills/agent-auto-memory/references/background-extract-prompt.md` |
 | background | `model` | `{ provider, model }` 固定抽取模型；不填走当前会话模型 |
+| background | `reasoningEffort` | 由宿主目录提供的档位 ID，默认留空；跟随会话时仅对支持该档位的模型生效 |
+| background | `fallbackToSession` | 默认 `true`；指定模型异常时允许回退，关闭则只用指定模型 |
+| background | `modelTimeoutMs` | 单次模型请求超时，默认 90000 毫秒；不包括记忆写盘 |
 | background | `maxTranscriptChars` / `maxEntries` | 单块对话材料上限（默认 6000 个 UTF-16 代码单元，含角色和分隔符）与每块候选上限（最多 8 项） |
 | background | `maxChunksPerCheck` | 一次触发最多检查多少块，默认 4、最高 8；积压从下一次触发续查。分块可能增加模型调用，不会另起无限补查任务 |
 | background | `autoMaintain` | 默认启用；在后台检查时无损整理超预算的可变记忆，设 `false` 可关闭 |
@@ -132,6 +139,7 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 
 - `scheduled` 只证明调度。真写以 `finished.actions[]` 里有成功落盘的文件为证，`revision` 可与磁盘逐文件对账；回执关闭时不会有 `receipt-queued`。
 - `chunk-checked` 是可续查进度，完整范围完成看 `finished.checkedThrough`；`pending` 表示还有未查材料。
+- `finished.preferredModel` 是首选路由，`model` 是最近成功给出判断的路由，`modelAttempts` 逐块记录请求顺序、档位、成功与失败分类；`modelFallback` 和 `modelFallbackReason` 标明模型回退及原因。原 `fallback` 只表示使用内置提示词。
 - `memory-maintenance` 单列整理结果；`optimized` 带前后字节及实际文件动作，`maintenance-blocked` 不等于检查或写入成功。
 - `receipt-injected` 表示回执确实注入到了下一轮；只有 `receipt-skip` 说明被跳过（`no-agent` 会在下一轮重试）；
 - `projection-registered` 表示面板数据源已注册；有它之后仍出现新的 `panel-fetch`，说明客户端退回走了路由；
