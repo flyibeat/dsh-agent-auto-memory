@@ -179,6 +179,16 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 
 ## 安装与升级
 
+### 无法访问 SkillHub：从 GitHub 安装配套技能
+
+1. **装插件**：在 DSH 插件管理器使用正式标签安装，例如 `github:flyibeat/dsh-agent-auto-memory#v1.6.14`。已有插件不必重复安装。
+2. **装技能**：下载 [独立技能 ZIP](downloads/agent-auto-memory.zip?raw=1)（[SHA-256](downloads/agent-auto-memory.zip.sha256?raw=1)），解压后把整个 `agent-auto-memory/` 目录放入当前 DSH 的用户技能目录 `$DSH_HOME/skills/`（未自定义时通常是 `~/.dsh/skills/`）。最终应为 `$DSH_HOME/skills/agent-auto-memory/SKILL.md`，不要多套一层同名目录。已有同名技能时先核对版本，不直接覆盖。
+3. **确认加载**：在新会话确认技能目录列出 `agent-auto-memory`，并能打开该技能及其随包参考文件。手工安装技能不需要登录 SkillHub，也不会顺带装插件、写入记忆或改运行配置。
+
+首次安装若要保留一次性的配套能力提醒，把解压后 `SKILL.md` 的修改时间更新为安装时间（不改正文）。例如在放好的 `agent-auto-memory/` 目录运行 Windows PowerShell 的 `(Get-Item -LiteralPath ./SKILL.md).LastWriteTime = Get-Date`，或在 macOS/Linux 运行 `touch SKILL.md`。不处理也能加载技能，只可能不会出现初装提醒；已有同名技能不要以此重置提醒。
+
+这是配套技能的公开备用包，不是插件压缩包，也不是任何用户的记忆备份。ZIP 与[仓库中的技能目录](skills/agent-auto-memory/)同源；更新副本后运行 `python scripts/pack-offline-skill.py`（生成 ZIP 与校验文件），提交前用 `python scripts/pack-offline-skill.py --check` 确认两者没有脱节。
+
 使用 DSH 正规插件管理器安装 bundle，不手改 profile：
 
 ```text
