@@ -68,7 +68,7 @@ export function applyMemoryTool(ctx, config = {}) {
       try { await manageTopic(opts,rows[0].path,'use') } catch { return { rows, heatRecorded: false } }
       return { rows, heatRecorded: true }
     }
-    return { rows:rows.slice(0,12), nextOffset:rows.length>12 ? offset+12 : null, heatRecorded:false }
+    return { rows:rows.slice(0,12), ...(rows.length>12 ? {nextOffset:offset+12} : {}), heatRecorded:false }
   }
   const scopeField = { type:'string', enum:['personal','project'] }
   for (const mutate of [false,true]) {
@@ -78,11 +78,11 @@ export function applyMemoryTool(ctx, config = {}) {
         : 'Search hot and cold memory topic metadata in the personal or project scope, without opening the files. Use isolated=true to locate recoverable entries. A single matched query records one hit.',
       parameters: { type:'object', additionalProperties:false, required:mutate ? ['scope','path','action'] : ['scope','query'],
         properties: mutate ? {scope:scopeField,path:{type:'string'},action:{type:'string',enum:['use','pin','unpin','restore']}}
-          : {scope:scopeField,query:{type:'string'},isolated:{type:'boolean'},offset:{type:'integer',minimum:0}} },
+          : {scope:scopeField,query:{type:'string'},isolated:{type:'boolean'},offset:{type:'integer'}} },
       output: { schema:{ type:'object', properties:mutate ? {path:{type:'string'},action:{type:'string'},pinned:{type:'boolean'}} : {
         rows:{type:'array',items:{type:'object',properties:{scope:{type:'string'},path:{type:'string'},topic:{type:'string'},
           label:{type:'string'},keywords:{type:'string'},tier:{type:'string'},pinned:{type:'boolean'}}}},
-        nextOffset:{anyOf:[{type:'integer'},{type:'null'}]},heatRecorded:{type:'boolean'} } },
+        nextOffset:{type:'integer'},heatRecorded:{type:'boolean'} } },
         render:(_args,value)=>[{type:'text',text:JSON.stringify(value)}] },
       execute:(args,exec)=>run(args,exec,mutate), isConcurrencySafe:()=>false,
     }))

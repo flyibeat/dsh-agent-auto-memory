@@ -140,7 +140,9 @@ test('registered tools keep custom hot limits, paginate, and cannot act for chil
   const query={scope:'personal',query:''}
   const first=await search.execute(query,main)
   assert.equal(first.nextOffset,12)
-  assert.equal((await search.execute({...query,offset:first.nextOffset},main)).rows.length,5)
+  const last=await search.execute({...query,offset:first.nextOffset},main)
+  assert.equal(last.rows.length,5)
+  assert.ok(!('nextOffset' in last))
   const chosen=await search.execute({...query,query:'topics/k16.md'},main)
   assert.equal(chosen.heatRecorded,true)
   assert.equal(parseIndexRows(await body()).length,2)
@@ -176,4 +178,18 @@ test('explicit migration checks the exact root version and never moves a body or
   await writeFile(join(opts.root,'AGENTS.md'),over)
   await assert.rejects(migrateIndex(opts,contentRevision(over),true),/root-index-over-budget/)
   assert.equal(await body(),over)
+})
+
+test('topic tools stay within the host JSON schema subset at registration',async()=>{
+  const {applyMemoryTool}=await import('./memory-tool.mjs')
+  const accepted = new Set(['type','properties','required','additionalProperties','items','enum','const','oneOf','description','title'])
+  function check(schema) {
+    for(const key of Object.keys(schema)) assert.ok(accepted.has(key),'unsupported schema keyword: '+key)
+    for(const sub of Object.values(schema.properties || {})) check(sub)
+    for(const sub of schema.oneOf || []) check(sub)
+    if(schema.items) check(schema.items)
+  }
+  const names=[]
+  applyMemoryTool({tools:{register(def){check(def.parameters);check(def.output.schema);names.push(def.name);return ()=>{}}}})
+  assert.deepEqual(names.sort(),['manage_memory_topic','search_memory_topics','write_shared_memory','write_shared_memory_pair'])
 })
