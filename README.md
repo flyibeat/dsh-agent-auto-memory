@@ -1,6 +1,6 @@
 # dsh-agent-auto-memory
 
-DeepSeek Harness（DSH）的自动记忆基础设施插件，与 Agent Skill `agent-auto-memory` 配套使用。
+DeepSeek Harness（DSH）的自动记忆基础设施插件，配套使用本仓库的 [agent-auto-memory（自动记忆技能）](skills/agent-auto-memory/)。
 
 ## 分工
 
@@ -216,9 +216,9 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 ### 安装配套技能（源码目录）
 
 1. 选择已核对的发布标签或提交。DSH 插件管理器安装的是插件包，不会安装技能。
-2. 从 [skills/agent-auto-memory](skills/agent-auto-memory/) 取完整源码目录（包含 `SKILL.md`、`references/` 和 `scripts/`）。可以克隆本仓库并检出与插件相同的提交。无需单独的技能压缩包。
+2. 打开本仓库的 [配套技能源码目录](skills/agent-auto-memory/)，复制整个 `agent-auto-memory/` 目录（包含 `SKILL.md`、`references/` 和 `scripts/`）。使用指定版本的插件时，先切换到对应标签或提交，再复制同一版本的技能。
 3. 确认当前 DSH 用户技能目录，再放入 `agent-auto-memory/`，使入口为 `$DSH_HOME/skills/agent-auto-memory/SKILL.md`。升级前先备份，保留本机安装元数据和专属绑定，不要多套一层目录。
-4. 新会话核对技能版本和索引检索能力。通过 SkillHub 管理的副本优先从原有渠道更新，勿混用两个来源覆盖同一路径。
+4. 新建会话，确认配套技能已加载，并核对技能版本和索引检索能力。
 
 维护时直接校验技能源码并运行 `python -B test-skill-index.py`。发布插件和提供技能源码是两件事；仓库不再维护独立技能归档。
 
