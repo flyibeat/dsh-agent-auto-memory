@@ -18,7 +18,22 @@ const STOP = new Set((
 ).split(' '))
 
 const INDEX_HEADING_LINE = /^##\s+(?:\d+(?:\.\d+)*[.、]?\s*)?主题索引(?:[（(][^）)]*[）)])?\s*$/
-const INDEX_ROW_LINE = /^\|\s*([^|]+?)\s*\|\s*\x60([^\x60]+)\x60\s*\|\s*([^|]*?)\s*\|\s*$/
+const INDEX_ROW_LINE = /^\|\s*([^|]+?)\s*\|\s*(`?)([^`|]+?)\2\s*\|\s*([^|]*?)\s*\|\s*$/
+const LEGACY_LINK = /^- \*\*(.+?)\*\*\s*→\s*`([^`]+)`(?:（(.*)）)?\s*$/
+const TOPIC_LINK = /^- `([^`]+)`(?:\s+—\s+(.+?))?\s*$/
+
+export function indexRow(text) {
+  const row = INDEX_ROW_LINE.exec(text), old = LEGACY_LINK.exec(text), link = TOPIC_LINK.exec(text)
+  const path = (row?.[3] ?? old?.[2] ?? link?.[1] ?? '').trim().replaceAll('\\', '/').replace(/^\.\//, '')
+  if (!/^(?:~\/\.agents\/|\.agents\/)?topics\/[^/`<>:\x00-\x1f|?*"]+\.md$/u.test(path) || path.includes('..')) return
+  const label = row?.[1]?.trim() || old?.[1]?.trim() || path.split('/').at(-1).slice(0, -3)
+  const keywords = (row?.[4] ?? old?.[3] ?? link?.[2] ?? '').trim()
+  return { label, path, keywords, items: splitKeywords(keywords) }
+}
+
+export function topicLine(path, keywords) {
+  return '- `'+path+'`'+(keywords ? ' — '+keywords : '')
+}
 const H2_LINE = /^##\s+(.+?)\s*$/
 
 /** Split keyword text on Chinese/ASCII separators. */
@@ -250,17 +265,14 @@ export function indexSections(text) {
 }
 
 export function parseIndexRows(text) {
-  return indexSections(text).flatMap(section => section.rowLines.flatMap(({ text }) => {
-    const m = INDEX_ROW_LINE.exec(text)
-    return m ? [{ label: m[1].trim(), path: m[2].trim(), keywords: m[3].trim(), items: splitKeywords(m[3]) }] : []
-  }))
+  return indexSections(text).flatMap(section => section.rowLines.map(row => indexRow(row.text)).filter(Boolean))
 }
 
 function rowMatches(rowPath, prefix, filename) {
   const row = String(rowPath || '').replace(/\\/g, '/').replace(/[\/]$/, '')
   let expected = String(prefix || '') + filename
   if (expected.startsWith('./')) expected = expected.slice(2)
-  return row === expected || row.endsWith('/' + expected)
+  return row === expected || (prefix === 'topics/' && row === '~/.agents/' + expected)
 }
 
 /** Add exactly one topic row and preserve all other text and its original separators. */
@@ -273,22 +285,15 @@ export function ensureIndex(rootText, label, filename, keywords, prefix = 'topic
   const cleanLabel = String(label || '').trim()
   if (!cleanLabel || /[|\r\n]/.test(cleanLabel)) throw new Error('主题名不合法')
   const { normalized } = validateKeywords(keywords || cleanLabel)
-  const row = '| ' + cleanLabel + ' | \x60' + String(prefix) + filename + '\x60 | ' + normalized + ' |'
-  if (Buffer.byteLength(row, 'utf8') > KEYWORD_MAX_BYTES) throw new Error('索引行超过字节上限')
-  const table = ['| 主题 | 文件 | 关键词 |', '|---|---|---|', row].join(eol) + eol
-  const paragraph = (head) => !head || head.endsWith(eol + eol) ? '' : head.endsWith(eol) ? eol : eol + eol
-  if (!sections.length) return { text: source + paragraph(source) + TOPIC_INDEX_HEADING + eol + eol + table, changed: true }
-  const section = sections[0]
-  const hasSeparator = section.rowLines.some(line => /^\|\s*-{3,}/.test(line.text))
-  if (!hasSeparator) {
-    const head = source.slice(0, section.at)
-    return { text: head + paragraph(head) + table + eol + source.slice(section.at), changed: true }
+  const row = topicLine(String(prefix) + filename, normalized)
+  if (!indexRow(row) || Buffer.byteLength(row, 'utf8') > KEYWORD_MAX_BYTES) throw new Error('非法索引路径或过长的索引行')
+  if (!sections.length) {
+    const pad = !source || source.endsWith(eol + eol) ? '' : source.endsWith(eol) ? eol : eol + eol
+    return { text: source + pad + TOPIC_INDEX_HEADING + eol + eol + row + eol, changed: true }
   }
-  const last = section.rowLines.filter(line => INDEX_ROW_LINE.test(line.text) || /^\|\s*-{3,}/.test(line.text)).at(-1)
-  const lines = source.split('\n')
-  const at = last.index + 1 >= lines.length ? source.length : lines.slice(0, last.index + 1).join('\n').length + 1
-  const head = source.slice(0, at)
-  return { text: head + (head.endsWith('\n') ? '' : eol) + row + eol + source.slice(at), changed: true }
+  const section = sections[0]
+  const head = source.slice(0, section.at)
+  return { text: head + (head.endsWith('\n') ? '' : eol) + row + eol + source.slice(section.at), changed: true }
 }
 
 /** Budget source line: mem-budget root-kb=.. longdoc-kb=.. longdoc-entries=.. */

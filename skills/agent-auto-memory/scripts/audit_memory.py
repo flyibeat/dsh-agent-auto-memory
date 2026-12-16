@@ -41,7 +41,7 @@ for _stream in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-from _index_io import (index_sections, keyword_health, missing_keywords,
+from _index_io import (catalog_rows, index_sections, keyword_health, missing_keywords,
                        parse_index_rows, topic_basename)
 from _toolenv import (ANCHOR_HEADING, HARD_CAP_BYTES, budget_source, personal_file,
                       policy_file, project_file, require_personal, require_policy,
@@ -340,14 +340,20 @@ def backup_health():
     }
 
 
-def topic_index_health(root_text, topics_directory):
+def local_rows(root_text, topics_directory, project):
+    for row in catalog_rows(root_text, topics_directory):
+        if row['path'].startswith('.agents/topics/') == project:
+            yield row
+
+
+def topic_index_health(root_text, topics_directory, project=False):
     try:
         topics = sorted(name for name in os.listdir(topics_directory)
                         if name.lower().endswith(".md") and
                         os.path.isfile(os.path.join(topics_directory, name)))
     except OSError:
         topics = []
-    parsed_rows = parse_index_rows(root_text)
+    parsed_rows = list(local_rows(root_text, topics_directory, project))
     indexed_rows = [topic_basename(row["path"]) for row in parsed_rows]
     labels = [row["label"] for row in parsed_rows]
     indexed_set = set(indexed_rows)
@@ -369,11 +375,13 @@ def topic_index_health(root_text, topics_directory):
     }
 
 
-def keyword_content_health(root_text, topics_directory):
+def keyword_content_health(root_text, topics_directory, project=False):
     """Every index keyword must literally identify content in its target topic."""
     missing = {}
     unreadable = []
-    for row in parse_index_rows(root_text):
+    for row in local_rows(root_text, topics_directory, project):
+        if row.get('isolated'):
+            continue
         filename = topic_basename(row["path"])
         target = os.path.join(topics_directory, filename)
         try:
@@ -510,9 +518,9 @@ def main():
         index_root_text = read_text(shared_path) if os.path.isfile(shared_path) else ""
         topics_directory = os.path.join(os.path.dirname(shared_path), "topics")
         index_scope_label = "共享 topics/（policy 旁路检查）"
-    topic_index = topic_index_health(index_root_text, topics_directory)
+    topic_index = topic_index_health(index_root_text, topics_directory, args.scope == 'project')
     keyword_stats = keyword_health(index_root_text)
-    keyword_content = keyword_content_health(index_root_text, topics_directory)
+    keyword_content = keyword_content_health(index_root_text, topics_directory, args.scope == 'project')
 
     dups = []
     for i in range(len(h3)):

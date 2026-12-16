@@ -48,6 +48,12 @@ const recordSchema = z.object({
   /** A check that concluded without a write, so the panel can say so. */
   check: z.string().optional(),
   reasonCode: z.string().optional(),
+  scope: z.string().optional(),
+  indexOnly: z.boolean().optional(),
+  pendingCount: z.number().optional(),
+  recovered: z.number().optional(),
+  writtenEntries: z.number().optional(),
+  failures: z.array(z.object({ topic:z.string(), scope:z.string(), code:z.string(), attempts:z.number() })).optional(),
   chunksChecked: z.number().optional(),
   resumed: z.boolean().optional(),
   target: z.string().optional(),
@@ -77,7 +83,7 @@ export function createWritesDefinition(config = {}) {
     ? Math.min(config.maxRecords, 30) : 30
   return {
     key: WRITES_KEY,
-    stateVersion: 2,
+    stateVersion: 3,
     stateSchema: writesStateSchema,
     init: (header) => ({ sessionId: String((header && header.id) || ''), signature: '', records: [] }),
     apply(state, event) {

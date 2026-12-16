@@ -67,7 +67,16 @@ export async function recoverSharedMemoryPair(root) {
 export function withSharedMemoryStore(root, run) {
   return withMemoryRoot(root, async (physical) => {
     await assertPhysicalDirectory(physical, 'shared memory root')
-    const opts = request => optionsFor(physical, validateMemoryPath(request?.path), request)
+    // Only the internal batch planner can address catalog pages; public entry points validate first.
+    const opts = request => {
+      const rel = request?.path
+      const prefix = '.amem-index/'
+      if (typeof rel === 'string' && rel.startsWith(prefix) && /^(?:page-\d+\.json|original\.md)$/.test(rel.slice(prefix.length))) {
+        return { root: physical, rootLabel: 'shared memory root', parentSegments: prefix.slice(0, -1).split('/'),
+          parentLabel: 'internal memory catalog', relativePath: rel, expectedTarget: join(physical, rel), request }
+      }
+      return optionsFor(physical, validateMemoryPath(request?.path), request)
+    }
     await recoverSharedMemoryPair(physical)
     await recoverMemoryBatch(physical, opts)
     return run({
@@ -81,7 +90,8 @@ export function withSharedMemoryStore(root, run) {
   })
 }
 
-export function writeSharedMemory(root, request) {
+export async function writeSharedMemory(root, request) {
+  validateMemoryPath(request?.path)
   return withSharedMemoryStore(root, async store => (await store.write([request]))[0])
 }
 

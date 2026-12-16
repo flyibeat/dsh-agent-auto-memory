@@ -27,7 +27,7 @@ hooks.json 的 Stop 属旧兼容桥路线。没有读取它的协议组件时，
 
 checkpoint 在 `agent/turn-stopping` 只调度，background 在已提交的轮末之后独立读转录、调用模型并按结果写盘，不占回复交付路径。`scheduled` 只证明调度；`finished.actions[]` 列出实际写入，按文件回算 SHA-256 与 `revision` 对账。`receipt-queued` 仅在启用回执且有成功写入时出现，不是验收必经项。仅见 `loaded` 或插件卡片不能证明写入。
 
-支持分块检查时（DSH 配套插件 v1.6.14 起），只读取上次已确认进度之后到触发轮末的本会话材料；不发送继承历史或工具结果。优先按完整消息分块，超长单条再拆分。`chunk-checked` 表示对应块完成并保存续查位置；`pending` 表示剩余待查，整段以 `finished.checkedThrough` 为准。失败只重试未确认部分；旧版的「超长未检查」不是结论。
+支持分块检查时（DSH 配套插件 v1.6.14 起），只读取上次已确认进度之后到触发轮末的本会话材料；不发送继承历史或工具结果。优先按完整消息分块，超长单条再拆分。`chunk-checked` 表示有可续查位置，`pending` 表示剩余待查。支持持久队列时，`extractedThrough` 只表示已接收提取结果，`pendingCount` 是待补写数量；同会话后续检查先补失败项，不重新提取已接收的材料。整段完成以 `finished.checkedThrough` 为准；旧版的「超长未检查」不是结论。
 
 `memory-maintenance` 单列无损预算整理：`optimized` 须核对文件动作、修订和整理前后预算；`maintenance-blocked` 表示不满足无损处理条件，不等于写入失败或完成检查。
 

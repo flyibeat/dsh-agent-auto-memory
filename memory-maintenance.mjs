@@ -4,8 +4,9 @@ import { isAbsolute, relative, resolve } from 'node:path'
 import { withSharedMemoryStore } from './memory-store.mjs'
 import { withProjectMemoryStore } from './project-memory-store.mjs'
 import { MAX_BATCH_FILES } from './memory-transaction.mjs'
-import { composeTopic, ensureIndex, indexSections, keywordsFromTopic, lineEnding, markdownHeadings,
-  missingKeywords, parseBudget, parseIndexRows, splitKeywords, topicBlocks, topicSkeleton,
+import { openCatalog, stageCatalog, catalogEntry, internalPath, upsertTopic, recordUse, lookup, brief, legacyView } from './topic-catalog.mjs'
+import { composeTopic, keywordsFromTopic, lineEnding, markdownHeadings,
+  missingKeywords, parseBudget, splitKeywords, topicBlocks,
 } from './compose.mjs'
 
 const INDEX = 'AGENTS.md'
@@ -75,7 +76,7 @@ function uniqueBlocks(blocks) {
 }
 
 /** Stage all edits in memory. A rejected plan cannot leave an orphan or update a backup. */
-function editPlan(store, scope, limits) {
+async function editPlan(store, scope, limits, options) {
   const snapshots = new Map()
   const changes = new Map()
   const prefix = prefixFor(scope)
@@ -90,11 +91,14 @@ function editPlan(store, scope, limits) {
     if (content === previous.content) changes.delete(path)
     else changes.set(path, { path, content, expectedRevision: previous.expectedRevision })
   }
-  return { store, scope, prefix, limits, snapshot, text, stage, changes }
+  const cat = await openCatalog(snapshot, scope, await text(INDEX))
+  const hotLimit = Number.isSafeInteger(options.hotLimit) && options.hotLimit > 0 ? options.hotLimit : (cat.hotLimit ?? 48)
+  const isolateDays = Number.isSafeInteger(options.isolateDays) && options.isolateDays >= 0 ? options.isolateDays : 180
+  return { store, scope, prefix, limits, snapshot, text, stage, changes, cat, hotLimit, isolateDays, now: options.now ?? Date.now() }
 }
 
-function indexedTopics(text, prefix) {
-  return parseIndexRows(text).flatMap(row => {
+function indexedTopics(cat, prefix) {
+  return [...cat.rows.values()].filter(row => !row.hiddenAt).flatMap(row => {
     const p = canonicalTopic(row.path, prefix)
     return p ? [{ ...row, file: p.slice(prefix.length) }] : []
   })
@@ -114,35 +118,32 @@ function keywordCell(text, preferred, label, room = 220) {
   return kept.join('、')
 }
 
-/** Keep a legacy row's path/label when refreshing keywords; never update a row outside the real index. */
 async function indexTopic(edit, file, label, content, preferred = [], refresh = true) {
-  const root = await edit.text(INDEX)
-  if (!markdownHeadings(root).balanced || indexSections(root).length > 1) block('ambiguous-index')
-  const refs = indexedTopics(root, edit.prefix).filter(row => key(row.file) === key(file))
-  if (refs.length > 1) block('ambiguous-index')
-  if (refs.length && !refresh) return
-  const row = refs[0]
-  const display = row?.label || safeLabel(label)
-  if (!display) block('no-index-keywords')
-  const coordinate = row?.path || edit.prefix + file
-  const rowBase = '| ' + display + ' | \x60' + coordinate + '\x60 |  |'
-  const terms = keywordCell(content, [...(row?.items || []), ...preferred], safeLabel(label), 400 - bytes(rowBase))
-  if (!row) {
-    await edit.stage(INDEX, ensureIndex(root, display, file, terms, edit.prefix).text)
+  const path = edit.prefix + file
+  const prior = catalogEntry(edit.cat, path)
+  if (prior?.hiddenAt) block('topic-isolated')
+  if (prior && !refresh) {
+    prior.updated = edit.now
+    prior.items = [...new Set([...prior.items,...preferred.filter(w=>!/[`|\r\n]/.test(w) && w.length<=64 && !missingKeywords(w,content).length)])].slice(0,Math.max(40,prior.items.length))
+    prior.verified = prior.items.filter(term=>!missingKeywords(term,content).length)
     return
   }
-  if (row.keywords === terms) return
-  const cells = indexSections(root)[0]
-  const lines = root.split('\n')
-  const matches = []
-  for (const line of cells.rowLines) {
-    const m = /^\|\s*[^|]+\|\s*\x60([^\x60]+)\x60\s*\|[^|]*\|\s*$/.exec(line.text)
-    if (m && key(canonicalTopic(m[1].trim(), edit.prefix) || '') === key(edit.prefix + file)) matches.push(line.index)
+  const terms = keywordCell(content, [...(prior?.items || []), ...preferred], label)
+  upsertTopic(edit.cat, path, label, splitKeywords(terms), refresh, edit.now)
+}
+
+function requestsFor(edit) {
+  return [...edit.changes.values()].sort((a,b) => Number(a.path === INDEX) - Number(b.path === INDEX))
+}
+
+async function finishIndex(edit, auto = true) {
+  await stageCatalog(edit)
+  if (bytes(await edit.text(INDEX)) > edit.limits.root) {
+    if (!auto) block('root-index-over-budget')
+    await optimizeRoot(edit)
+    await stageCatalog(edit)
+    if (bytes(await edit.text(INDEX)) > edit.limits.root) block('root-index-over-budget')
   }
-  if (matches.length !== 1) block('ambiguous-index')
-  const i = matches[0]
-  lines[i] = '| ' + display + ' | \x60' + row.path + '\x60 | ' + terms + ' |' + (lines[i].endsWith('\r') ? '\r' : '')
-  await edit.stage(INDEX, lines.join('\n'))
 }
 
 function addBlock(prefix, addition, eol) {
@@ -194,7 +195,7 @@ async function stageArchives(edit, base, family, blocks, eol, active) {
     : addBlock(oldMaster || '# ' + family + '：主索引' + nl + nl + '> 子主题指引与覆盖范围；正文见各卷。' + nl,
       ['## 自动归档索引', '', indexHeader, ...newLinks, indexFooter].join(nl), nl)
   if (!budgetedTopic(master, edit.limits)) block('topic-directory-over-budget')
-  const oldTerms = active ? indexedTopics(await edit.text(INDEX), edit.prefix).find(row => row.file === active)?.items || [] : []
+  const oldTerms = active ? indexedTopics(edit.cat, edit.prefix).find(row => row.file === active)?.items || [] : []
   for (const row of result) {
     await edit.stage(edit.prefix + row.file, row.text, true)
     await indexTopic(edit, row.file, stem(row.file), row.text, [...oldTerms, safeLabel(base)])
@@ -211,7 +212,7 @@ async function optimizeTopic(edit, file, source) {
   if (budgetedTopic(deduped, edit.limits)) return deduped
   if (file.endsWith('-主.md')) block('topic-directory-over-budget')
   const eol = lineEnding(source)
-  const family = familyOf(file, indexedTopics(await edit.text(INDEX), edit.prefix))
+  const family = familyOf(file, indexedTopics(edit.cat, edit.prefix))
   const masterName = family + '-主.md'
   const link = '> 续卷见[主索引](<' + masterName.replaceAll('%', '%25') + '>)。'
   const head = prefix.includes(link) ? prefix : addBlock(prefix, link, eol)
@@ -231,13 +232,22 @@ async function optimizeTopic(edit, file, source) {
 function movableRootBlocks(text) {
   const { headings, balanced } = markdownHeadings(text)
   const matches = headings.filter(h => h.level === 2 && h.title === '已沉淀的记忆')
-  if (!balanced || matches.length !== 1) return []
-  const section = matches[0]
-  const end = headings.find(h => h.offset > section.offset && h.level <= 2)?.offset ?? text.length
-  const items = headings.filter(h => h.offset > section.offset && h.offset < end && h.level === 3)
-  return items.map((item, i) => ({ ...item, end: items[i + 1]?.offset ?? end }))
-    .map(item => ({ ...item, text: text.slice(item.offset, item.end) }))
-    .filter(item => !/<!--|mem-budget|\]\s*\(|^\s*\[[^\]]+\]:|^>\s*(?:条目正文|本文件)/m.test(item.text))
+  if (!balanced || matches.length > 1) return []
+  const out = []
+  // A free-standing heading is not a grant: require a literal, user-controlled suffix.
+  for (const h of headings) {
+    if (h.level !== 2 || !h.title.endsWith('[可下沉]')) continue
+    const end = headings.find(x => x.offset > h.offset && x.level <= 2)?.offset ?? text.length
+    out.push({ ...h, end })
+  }
+  if (matches.length) {
+    const section = matches[0]
+    const end = headings.find(h => h.offset > section.offset && h.level <= 2)?.offset ?? text.length
+    const items = headings.filter(h => h.offset > section.offset && h.offset < end && h.level === 3)
+    for (const [i,h] of items.entries()) out.push({ ...h, end: items[i + 1]?.offset ?? end })
+  }
+  return out.map(item => ({ ...item, text: text.slice(item.offset, item.end) }))
+    .filter(item => !/<!--|mem-budget|\]\s*\(|^\s*\[[^\]]+\]:|^>\s*(?:条目正文|本文件)|固定|勿删|用户偏好|用户明确要求|保护层|主题索引|不得下沉|常驻|全局规则/m.test(item.text))
 }
 
 async function optimizeRoot(edit) {
@@ -257,6 +267,7 @@ async function optimizeRoot(edit) {
   if (bytes(cut()) <= edit.limits.root) { await edit.stage(INDEX, cut()); return true }
   // Try the fewest whole blocks that reclaim enough room, including the new index rows.
   const saved = new Map(edit.changes)
+  const originalCatalog = structuredClone(edit.cat.rows)
   const wrapped = b => '## 下沉条目' + eol + eol + b.text
   const eligible = removable.filter(b => !duplicates.has(b) && bytes(archiveTitle('记忆下沉', wrapped(b), eol).text) <= edit.limits.topic)
     .sort((a, b) => bytes(b.text) - bytes(a.text))
@@ -267,7 +278,9 @@ async function optimizeRoot(edit) {
     if (bytes(next) > edit.limits.root) continue
     await edit.stage(INDEX, next)
     await stageArchives(edit, '记忆下沉', '记忆下沉', moved.slice().sort((a, b) => a.offset - b.offset).map(wrapped), eol)
+    await stageCatalog(edit)
     if (bytes(await edit.text(INDEX)) <= edit.limits.root) return true
+    edit.cat.rows = structuredClone(originalCatalog)
     edit.changes.clear()
     for (const [p, change] of saved) edit.changes.set(p, change)
   }
@@ -296,8 +309,9 @@ export async function writeBudgetedEntry(options) {
   const { plan, when, dryRun, autoMaintain } = options
   return withScope(options, async (store, limits) => {
     if (isArchiveTopic(plan.topic)) block('archive-is-read-only')
-    const edit = editPlan(store, plan.scope, limits)
+    const edit = await editPlan(store, plan.scope, limits, options)
     const target = edit.prefix + plan.topic
+    if (catalogEntry(edit.cat, target)?.hiddenAt) block('topic-isolated')
     const observed = await edit.snapshot(target)
     const composed = composeTopic({ existingText: observed.content, entries: [plan], scope: plan.scope,
       topicLabel: stem(plan.topic), when })
@@ -309,15 +323,12 @@ export async function writeBudgetedEntry(options) {
     }
     await indexTopic(edit, plan.topic, stem(plan.topic), next, splitKeywords(plan.tags), next !== composed.text)
     await edit.stage(target, next)
-    if (edit.changes.has(INDEX) && bytes(await edit.text(INDEX)) > limits.root) {
-      if (!autoMaintain) block('root-index-over-budget')
-      await optimizeRoot(edit)
-    }
-    const requests = [...edit.changes.values()]
-    // Keep the index last: a reader must never discover a volume before its file is present.
-    requests.sort((a, b) => Number(a.path === INDEX) - Number(b.path === INDEX))
-    if (dryRun) return requests.map(row => ({ path: row.path, dryRun: true, bytes: bytes(row.content) }))
-    return (await store.write(requests)).map(result => result.path === target ? { ...result, topic: plan.topic } : result)
+    edit.isolateDays = 0
+    await finishIndex(edit, autoMaintain)
+    const requests = requestsFor(edit)
+    if (dryRun) return requests.filter(r => !internalPath(r.path)).map(row => ({ path: row.path, dryRun: true, bytes: bytes(row.content) }))
+    const committed = await store.write(requests)
+    return committed.filter(r => !internalPath(r.path)).map(result => result.path === target ? { ...result, topic: plan.topic } : result)
   })
 }
 
@@ -327,35 +338,134 @@ export async function maintainMemoryScope(options) {
     const { scope, offset = 0 } = options
     const results = []
     async function attempt(file, work) {
-      const edit = editPlan(store, scope, limits)
-      const coordinate = file === INDEX ? file : edit.prefix + file
+      const coordinate = file === INDEX ? file : prefixFor(scope) + file
       try {
-        const before = (await edit.snapshot(coordinate)).content
-        if (before === undefined || !await work(edit, before)) return
-        const requests = [...edit.changes.values()].sort((a, b) => Number(a.path === INDEX) - Number(b.path === INDEX))
-        const actions = await store.write(requests)
-        results.push({ target: coordinate, outcome: 'optimized', beforeBytes: bytes(before),
+        const before = (await store.read(coordinate)).content
+        if (before === undefined) return
+        if (file !== INDEX && budgetedTopic(before, limits)) {
+          const known = catalogEntry(cat,coordinate)
+          if (known) verified.set(coordinate,known.items.filter(term=>!missingKeywords(term,before).length))
+          return
+        }
+        const edit = await editPlan(store, scope, limits, options)
+        if ((await edit.text(coordinate)) !== before) block('revision-conflict')
+        await work(edit, before)
+        await finishIndex(edit)
+        const requests = requestsFor(edit)
+        if (!requests.length) return
+        const actions = (await store.write(requests)).filter(r => !internalPath(r.path))
+        if (actions.length) results.push({ target: coordinate, outcome: 'optimized', beforeBytes: bytes(before),
+          ...(file === INDEX && actions.length === 1 ? { indexOnly:true } : {}),
           afterBytes: bytes(await edit.text(coordinate)), actions })
       } catch (error) {
-        results.push({ target: coordinate, outcome: 'maintenance-blocked', reasonCode: error instanceof BudgetBlocked ? error.code : 'maintenance-io', actions: [] })
+        results.push({ target: coordinate, outcome: 'maintenance-blocked', reasonCode: error instanceof BudgetBlocked || ['ambiguous-index','catalog-unavailable'].includes(error?.code) ? error.code : 'maintenance-io', actions: [] })
       }
     }
-    if (bytes(rootText) > limits.root) await attempt(INDEX, optimizeRoot)
-    const indexed = [...new Set(indexedTopics(rootText, prefixFor(scope)).map(row => row.file))]
+    let cat
+    try { cat = await openCatalog(store.read, scope, rootText) } catch (error) {
+      return { results: [{target: INDEX, outcome: 'maintenance-blocked', reasonCode: error.code === 'ambiguous-index' ? error.code : 'catalog-unavailable', actions: []}], nextOffset: offset }
+    }
+    const indexed = [...new Set(indexedTopics(cat, prefixFor(scope)).map(row => row.file))]
     const prefix = prefixFor(scope)
+    const verified = new Map()
     const touched = (options.targets || []).map(path => canonicalTopic(path, prefix)).filter(Boolean).map(path => path.slice(prefix.length))
     const count = options.scan === false ? 0 : Math.min(indexed.length, TOPICS_PER_PASS)
     const scan = Array.from({ length: count }, (_, i) => indexed[(offset + i) % indexed.length])
     for (const file of new Set([...touched, ...scan])) {
       await attempt(file, async (edit, before) => {
-        if (budgetedTopic(before, limits)) return false
         const next = await optimizeTopic(edit, file, before)
         await edit.stage(edit.prefix + file, next)
         await indexTopic(edit, file, stem(file), next)
-        if (edit.changes.has(INDEX) && bytes(await edit.text(INDEX)) > limits.root) await optimizeRoot(edit)
         return true
       })
     }
+    await attempt(INDEX, async edit => {
+      for (const [path,words] of verified) {
+        const topic = catalogEntry(edit.cat,path)
+        if (topic) topic.verified = words.filter(word=>topic.items.includes(word))
+      }
+      for (const file of touched) {
+        const topic = catalogEntry(edit.cat,prefix+file)
+        if (topic) topic.updated = edit.now
+      }
+      for (const path of options.used || []) recordUse(catalogEntry(edit.cat, path), edit.now)
+    })
+    // Hit tracking is local and never schedules model work.
     return { results, nextOffset: indexed.length ? (offset + count) % indexed.length : 0 }
+  })
+}
+
+/** Metadata-only discovery. Only an actual lookup of one topic or an explicit use raises heat. */
+export async function queryTopics(options, { query = '', isolated = false, background = false, limit = 12, offset = 0 } = {}) {
+  return withScope(options, async (store, limits, rootText) => {
+    const cat = await openCatalog(store.read, options.scope, rootText)
+    const hits = lookup(cat,query,{ isolated, includeHot: background, now: options.now, limit: Infinity })
+    const result = []
+    for (const {row,tier} of hits) {
+      const path = canonicalTopic(row.path, prefixFor(options.scope))
+      if (!path || (background && isArchiveTopic(path))) continue
+      if (offset > 0) { offset--; continue }
+      result.push({ scope: options.scope, path, topic: path.split('/').at(-1), label: row.label, keywords: brief(row), tier, pinned: !!row.pin })
+      if (result.length >= limit) break
+    }
+    return result
+  })
+}
+
+export async function manageTopic(options, path, action) {
+  return withScope(options, async (store, limits) => {
+    const edit = await editPlan(store, options.scope, limits, options)
+    const target = canonicalTopic(path, edit.prefix)
+    const row = target && catalogEntry(edit.cat, target)
+    if (!row || canonicalTopic(row.path,edit.prefix) !== target) block('unknown-topic')
+    if (row.hiddenAt && action !== 'restore') block('topic-isolated')
+    if (action === 'restore') { delete row.hiddenAt; recordUse(row, edit.now) }
+    else if (action === 'use') recordUse(row, edit.now)
+    else if (action === 'pin') row.pin = true
+    else if (action === 'unpin') delete row.pin
+    else block('invalid-topic-action')
+    edit.isolateDays = 0
+    await finishIndex(edit,false)
+    if (edit.changes.size) await store.write(requestsFor(edit))
+    return { path, action, pinned: !!row.pin }
+  })
+}
+
+/** Explicit upgrade of a root index only. Do not scan, change or auto-archive any topic body. */
+export async function migrateIndex(options, expectedRevision, apply = false) {
+  return withScope(options, async (store, limits) => {
+    const edit = await editPlan(store, options.scope, limits, options)
+    const root = await edit.snapshot(INDEX)
+    if (!root.content || root.expectedRevision !== expectedRevision) block('revision-conflict')
+    edit.isolateDays = 0
+    await stageCatalog(edit)
+    const requests = requestsFor(edit)
+    if (requests.some(r => r.path !== INDEX && !internalPath(r.path))) block('unexpected-migration-target')
+    const size = bytes(await edit.text(INDEX))
+    if (size > limits.root) block('root-index-over-budget')
+    const result = {entries:edit.cat.rows.size, bytes:size, changed:requests.length, applied:false}
+    if (apply && requests.length) {
+      if ((await store.read(INDEX)).expectedRevision !== expectedRevision) block('revision-conflict')
+      await store.write(requests)
+      result.applied = true
+    }
+    return result
+  })
+}
+
+/** Offline rollback only. Keep the v2 archive and all additions; refuse to truncate a large root. */
+export async function rollbackIndex(options, apply = false) {
+  return withScope(options, async (store, limits, text) => {
+    const cat = await openCatalog(store.read,options.scope,text)
+    const content = legacyView(cat,text)
+    const result = { entries: cat.rows.size, bytes: bytes(content), limit: limits.root, applied: false }
+    if (apply) {
+      if (result.bytes > limits.root) block('root-index-over-budget')
+      const snapshot = await store.read(INDEX)
+      if (snapshot.content !== text) block('revision-conflict')
+      await store.write([{path: INDEX, content, expectedRevision: snapshot.expectedRevision}])
+      result.applied = true
+    }
+    return result
   })
 }

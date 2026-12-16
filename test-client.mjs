@@ -76,6 +76,11 @@ assert.match(states, /已检查 2 块，剩余待续查/)
 assert.match(states, /记忆超限，已整理：续卷.md/)
 assert.match(states, /无法安全整理，原文未强行压缩/)
 assert.doesNotMatch(states, /本轮无需记忆/)
+react.useState = () => [{ status:'ready', records:[{ kind:'routine', outcome:'partial', writtenEntries:2, pendingCount:1,
+  actions:[{path:'topics/成功.md'}], failures:[{topic:'未写.md',scope:'project',code:'no-safe-root-blocks'}] }] },()=>{}]
+const partial = JSON.stringify(panel[1]({ sessionId:'partial' }))
+assert.match(partial,/已写入 2 条.*成功.md.*待补写 1 条.*项目.*未写.md.*没有可安全下沉的段落/)
+assert.doesNotMatch(partial,/其余失败/)
 const history = registered.find(([slot]) => slot.name === 'plugins.detail.section')
 assert.equal(history[0].id, 'agent-auto-memory-writes-history')
 assert.equal(history[1]({ subject: { kind: 'bundle', pkg: { name: 'unrelated-plugin' } } }), null)

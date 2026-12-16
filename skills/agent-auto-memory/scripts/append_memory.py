@@ -21,7 +21,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 from _atomic_io import (atomic_write_text, backup_previous, file_revision, memory_lock,
                         read_text, restore_previous)
-from _index_io import ensure_index, keywords_from_topic, missing_keywords
+from _index_io import catalog_rows, row_matches_topic, ensure_index, keywords_from_topic, missing_keywords
 from _toolenv import (ANCHOR_HEADING, TOPIC_INDEX_HEADING, budget_source,
                       ensure_scratch, longdoc_bytes, longdoc_entries, personal_file,
                       policy_file, project_file, project_topic_file, require_personal,
@@ -216,6 +216,10 @@ def main():
                 raise SystemExit("记忆根不存在：%s" % root_path)
             root_text = read_text(root_path)
             root_revision = file_revision(root_path)
+            existing = next((r for r in catalog_rows(root_text, os.path.dirname(target))
+                             if row_matches_topic(r['path'], index_prefix, os.path.basename(target))), None)
+            if existing and existing.get('isolated'):
+                raise SystemExit('主题已隔离，须先恢复再追加。')
             supplied = args.keywords or args.tags
             if supplied:
                 index_keywords = supplied
@@ -224,9 +228,12 @@ def main():
                 if not index_keywords:
                     index_keywords = label
             try:
-                root_new, index_changed = ensure_index(
-                    root_text, TOPIC_INDEX_HEADING, label, os.path.basename(target),
-                    index_keywords, prefix=index_prefix)
+                if existing:
+                    root_new, index_changed = root_text, False
+                else:
+                    root_new, index_changed = ensure_index(
+                        root_text, TOPIC_INDEX_HEADING, label, os.path.basename(target),
+                        index_keywords, prefix=index_prefix)
             except ValueError as exc:
                 raise SystemExit(str(exc))
             if index_changed:

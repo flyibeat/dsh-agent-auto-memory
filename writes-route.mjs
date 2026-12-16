@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs'
 import { auditEvent, isConfirmedNoNew, isWrittenAction } from './background.mjs'
+import { reasonFor } from './write-queue.mjs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -111,16 +112,27 @@ function toRecord(row) {
     const actions = Array.isArray(row.actions) ? row.actions.filter(isWrittenAction).map(actionRow) : []
     if (row.outcome === 'optimized' && !actions.length) return undefined
     return { ...common, kind: 'maintenance', outcome: String(row.outcome || ''), target: String(row.target || ''),
-      reasonCode: String(row.reasonCode || ''), actions }
+      ...(row.indexOnly ? {indexOnly:true} : {}), reasonCode: reasonFor(row.reasonCode),
+      ...(row.scope === 'project' || row.scope === 'personal' ? {scope:row.scope} : {}), actions }
   }
   if (row.event !== 'finished') return undefined
   const last = Array.isArray(row.modelAttempts) ? row.modelAttempts.at(-1) : undefined
   const route = last || row.model
   const writes = Array.isArray(row.actions) ? row.actions.filter(isWrittenAction) : []
   const actions = writes.flatMap((action) => isWrittenAction(action.index) ? [action, action.index] : [action])
+  const failures = Array.isArray(row.failures) ? row.failures.slice(0,12).map(f=>({
+    topic: typeof f?.topic === 'string' && /^[^/\\\r\n]+\.md$/.test(f.topic) ? f.topic.slice(0,160) : '',
+    scope: f?.scope === 'project' ? 'project' : 'personal', code: reasonFor(f?.code),
+    attempts: Number.isSafeInteger(f?.attempts) ? f.attempts : 0,
+  })) : []
+  const counts = Object.fromEntries(['pendingCount','writtenEntries','recovered'].flatMap(k=>
+    Number.isSafeInteger(row[k]) && row[k]>0 ? [[k,row[k]]] : []))
   let outcome = String(row.outcome || '')
   let reasonCode = SKIP_CODES.has(row.reasonCode) ? row.reasonCode : undefined
-  if (row.errors?.length) outcome = actions.length ? 'partial' : 'error'
+  if (row.errors?.length) {
+    outcome = actions.length ? 'partial' : 'error'
+    reasonCode = reasonFor(row.errors[0])
+  }
   else if (outcome === 'no-new' && !isConfirmedNoNew(row)) {
     if (row.reason === 'empty-transcript') { outcome = 'skipped'; reasonCode = 'empty-transcript' }
     else outcome = 'unverified'
@@ -141,6 +153,7 @@ function toRecord(row) {
       modelFallback: true, preferredModel: row.preferredModel.provider + '/' + row.preferredModel.model,
       modelFallbackReason: String(row.modelFallbackReason || 'unavailable'),
     } : {}),
+    ...counts, ...(failures.length ? { failures } : {}),
     actions: actions.map(actionRow),
   }
 }

@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
 """Parse and validate memory topic indexes shared by append/audit scripts."""
+import json
+from pathlib import Path
 import re
 
-H2_RE = re.compile(r"^##\s+", re.M)
+H2_RE = re.compile(r"^#{1,2}[ \t]+", re.M)
 INDEX_HEADING_RE = re.compile(
     r"^##\s+(?:\d+(?:\.\d+)*[.、]?\s*)?主题索引(?:[（(][^\n]*[）)])?\s*$",
     re.M,
 )
-INDEX_ROW_RE = re.compile(
-    r"^\|\s*([^|]+?)\s*\|\s*\x60([^\x60]+)\x60\s*\|\s*([^|]*?)\s*\|\s*$",
-    re.M,
-)
+INDEX_ROW_RE = re.compile(r'^\|\s*([^|]+?)\s*\|\s*(`?)([^`|]+?)\2\s*\|\s*([^|]*?)\s*\|\s*$')
+LEGACY_LINK = re.compile(r'^- \*\*(.+?)\*\*\s*→\s*`([^`]+)`(?:（(.*)）)?\s*$')
+TOPIC_LINK = re.compile(r'^- `([^`]+)`(?:\s+—\s+(.+?))?\s*$')
+SAFE_PATH = re.compile(r'^(?:~/\.agents/|\.agents/)?topics/[^/`<>:\x00-\x1f|?*"]+\.md$')
 KEYWORD_MAX_BYTES = 400
 KEYWORD_MAX_ITEMS = 10
 KEYWORD_RECOMMENDED_MIN = 5
@@ -18,13 +20,32 @@ KEYWORD_SPLIT_RE = re.compile(r"[、,，]")
 
 
 def index_sections(text):
-    """Return (heading_start, content_start, section_end, content) for every topic-index H2."""
+    # Match structural headings only, never samples in fences or comments.
+    visible = []
+    fence, comment = '', False
+    for raw in text.splitlines(keepends=True):
+        line = raw.rstrip('\r\n')
+        mark = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        hidden = bool(fence or comment or mark or '<!--' in line)
+        if fence:
+            if mark and mark[1][0] == fence[0] and len(mark[1]) >= len(fence) and not mark[2].strip():
+                fence = ''
+        elif comment:
+            comment = '-->' not in line
+        elif mark:
+            fence = mark[1]
+        else:
+            comment = '<!--' in re.sub(r'<!--.*?-->', '', line)
+        visible.append(' ' * len(line) + raw[len(line):] if hidden else raw)
+    if fence or comment:
+        raise ValueError('未闭合的注释或代码块，不能确定索引边界')
+    masked = ''.join(visible)
     out = []
-    for match in INDEX_HEADING_RE.finditer(text):
-        content_start = match.end()
-        next_heading = H2_RE.search(text, content_start)
-        section_end = next_heading.start() if next_heading else len(text)
-        out.append((match.start(), content_start, section_end, text[content_start:section_end]))
+    for match in INDEX_HEADING_RE.finditer(masked):
+        start = masked.find('\n', match.start()) + 1 or len(masked)
+        following = H2_RE.search(masked, start)
+        end = following.start() if following else len(masked)
+        out.append((match.start(), start, end, masked[start:end]))
     return out
 
 
@@ -123,19 +144,59 @@ def validate_keywords(value):
 
 def parse_index_rows(text):
     rows = []
-    sections = index_sections(text)
-    for section_no, (_head, _start, _end, body) in enumerate(sections, 1):
-        for match in INDEX_ROW_RE.finditer(body):
-            keywords = match.group(3).strip()
-            rows.append({
-                "section": section_no,
-                "label": match.group(1).strip(),
-                "path": match.group(2).strip(),
-                "keywords": keywords,
-                "items": split_keywords(keywords),
-                "keywordBytes": len(keywords.encode("utf-8")),
-            })
+    for section, (_, _, _, body) in enumerate(index_sections(text), 1):
+        for line in body.splitlines():
+            if (m := INDEX_ROW_RE.fullmatch(line)):
+                label, path, words = m[1], m[3], m[4]
+            elif (m := LEGACY_LINK.fullmatch(line)):
+                label, path, words = m[1], m[2], m[3]
+            elif (m := TOPIC_LINK.fullmatch(line)):
+                label, path, words = topic_basename(m[1])[:-3], m[1], m[2]
+            else:
+                continue
+            path = path.strip().replace('\\', '/').removeprefix('./')
+            if not SAFE_PATH.fullmatch(path) or '..' in path:
+                continue
+            keywords = (words or '').strip()
+            rows.append(dict(section=section, label=label.strip(), path=path, keywords=keywords,
+                             items=split_keywords(keywords), keywordBytes=len(keywords.encode('utf-8'))))
     return rows
+
+
+def catalog_rows(text, topics_directory):
+    # Merge the full v2 catalog with any new staged links; do not inspect other roots.
+    local = Path(topics_directory).parent
+    directory = local / '.amem-index'
+    rows = parse_index_rows(text)
+    if '<!-- amem:index-v2 -->' not in text:
+        return rows
+    if directory.resolve() != directory.absolute() or not directory.is_dir():
+        raise ValueError('完整索引目录不可用')
+    page_no = 0
+    full = {}
+    while True:
+        source = directory / ('page-%d.json' % page_no)
+        if source.resolve() != source.absolute() or not source.is_file() or source.stat().st_size > 1024 * 1024:
+            raise ValueError('索引分册缺失、过大或为链接')
+        page = json.loads(source.read_text(encoding='utf-8'))
+        if page.get('version') != 2 or page.get('number') != page_no or not isinstance(page.get('more'), bool):
+            raise ValueError('索引分册格式错误')
+        for entry in page['rows']:
+            path = entry['path']
+            if not SAFE_PATH.fullmatch(path) or '..' in path:
+                raise ValueError('索引路径不合法')
+            key = path.removeprefix('~/.agents/').casefold()
+            if key in full:
+                raise ValueError('完整索引有重复路径')
+            kw = '、'.join(entry['items'])
+            full[key] = dict(label=entry['label'], path=path, keywords=kw, items=entry['items'],
+                             isolated=bool(entry.get('hiddenAt')), keywordBytes=len(kw.encode('utf-8')))
+        if not page['more']:
+            break
+        page_no += 1
+    for row in rows:
+        full.setdefault(row['path'].removeprefix('~/.agents/').casefold(), row)
+    return list(full.values())
 
 
 def topic_basename(path):
@@ -148,7 +209,7 @@ def row_matches_topic(row_path, prefix, filename):
     expected = ((prefix or "") + filename).replace("\\", "/")
     if expected.startswith("./"):
         expected = expected[2:]
-    return row == expected or row.endswith("/" + expected)
+    return row == expected or (prefix == 'topics/' and row == '~/.agents/' + expected)
 
 
 def ensure_index(root_text, heading_text, label, filename, keywords, prefix="topics/"):
@@ -162,20 +223,18 @@ def ensure_index(root_text, heading_text, label, filename, keywords, prefix="top
 
     label = validate_index_cell(label, "主题名")
     normalized, _items, _size = validate_keywords(keywords or label)
-    row = "| %s | \x60%s%s\x60 | %s |" % (label, prefix, filename, normalized)
-
+    path = prefix + filename
+    if not SAFE_PATH.fullmatch(path) or '..' in path:
+        raise ValueError('非法主题路径')
+    eol = '\r\n' if '\r\n' in root_text else '\n'
+    row = '- `%s` — %s' % (path, '、'.join(_items[:6]))
+    if len(row.encode('utf-8')) > KEYWORD_MAX_BYTES:
+        raise ValueError('索引行过长')
     if not sections:
-        addition = ("\n\n%s\n\n| 主题 | 文件 | 关键词 |\n|---|---|---|\n%s\n"
-                    % (heading_text, row))
-        return root_text.rstrip() + addition, True
-
-    _head, content_start, section_end, section = sections[0]
-    if not re.search(r"^\|\s*-{3,}", section, re.M):
-        insertion = "\n\n| 主题 | 文件 | 关键词 |\n|---|---|---|\n" + row + "\n"
-    else:
-        insertion = "\n" + row
-    return (root_text[:section_end].rstrip() + insertion + "\n" +
-            root_text[section_end:].lstrip("\n")), True
+        return root_text + eol * 2 + heading_text + eol + eol + row + eol, True
+    at = sections[0][1]
+    before = root_text[:at]
+    return before + ('' if before.endswith('\n') else eol) + row + eol + root_text[at:], True
 
 
 def keyword_health(text):

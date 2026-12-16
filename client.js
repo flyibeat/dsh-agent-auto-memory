@@ -201,18 +201,56 @@ window.__ModuleLoader__.load({
       return short + "（" + op + (size ? "，" + size : "") + "）";
     }
 
+    function reasonLabel(code) {
+      var reasons = {
+        'no-safe-root-blocks': '根记忆超出预算，没有可安全下沉的段落',
+        'root-index-over-budget': '根索引空间不足，请整理常驻内容',
+        'topic-over-budget': '主题超过字节或条目上限',
+        'project-root-not-found': '未定位到项目根，请核对会话工作区',
+        'ambiguous-index': '索引结构有歧义，请检查重复标题或未闭合的代码块',
+        'ambiguous-topic': '无法确认主题段落边界',
+        'topic-isolated': '主题已隔离，恢复后可补写',
+        'catalog-unavailable': '完整索引缺失或损坏，已停止改写',
+        'queue-unavailable': '待写队列不可用，未确认新进度',
+        'target-changed': '目标工作区变化，已阻止跨目录补写',
+        'permission-denied': '目标不可写，请核对文件权限', 'storage-full': '本地存储空间不足',
+        'protected-root': '目标为受保护的规则目录', 'revision-conflict': '文件版本已变化',
+        'unsafe-target': '目录或目标文件类型不安全', 'entry-too-large': '单条记忆过长，不能无损拆分',
+        'archive-is-read-only': '不能直接追加到归档卷', 'topic-directory-over-budget': '主题目录超过预算',
+        'invalid-budget': '预算值无效', 'no-index-keywords': '无法提取有效关键词',
+        'archive-name-conflict': '归档文件重名', 'too-many-volumes': '本次变更超过安全事务上限',
+        'catalog-row-too-large': '单条索引过长', 'scope-overlap': '共享和项目目录重合',
+        'chunk-progress-failed': '分块进度记录失败', 'no-model-selection': '未配置可用的提取模型',
+        'timeout': '提取超时', 'invalid-output': '提取结果格式不正确', 'cancelled': '检查已取消',
+        'rate-limit': '提取请求被限流', 'unavailable': '提取服务不可用', 'maintenance-io': '本地整理读写失败'
+      };
+      return Object.prototype.hasOwnProperty.call(reasons,code) ? reasons[code] : '未能完成读写，请检查本机审计记录';
+    }
+
     function describe(record, detailed) {
       var actions = Array.isArray(record.actions) ? record.actions : [];
       var names = (detailed ? actions : actions.slice(0, 3)).map(function (action) { return actionLabel(action, detailed); }).join("、");
       if (!detailed && actions.length > 3) names += " 等 " + actions.length + " 个文件";
       if (record.kind === "inline") return "直接写入：" + names;
       if (record.kind === "maintenance") {
+        if (record.indexOnly && record.outcome === 'optimized') return '已更新常用主题索引：'+names;
         return record.outcome === "optimized" ? "记忆超限，已整理：" + names
-          : "记忆超限或无法安全整理，原文未强行压缩" + (record.target ? "：" + record.target : "");
+          : (record.scope === 'project' ? '项目：' : '') + '记忆超限或无法安全整理，原文未强行压缩' + (record.target ? '：'+record.target : '') + (record.reasonCode ? '；'+reasonLabel(record.reasonCode) : '');
+      }
+      if (record.pendingCount || record.outcome === 'partial' || record.outcome === 'error') {
+        var ok = record.writtenEntries ? '已写入 '+record.writtenEntries+' 条' : names ? '已写入' : '本次未写入';
+        var message = ok + (names ? '：'+names : '');
+        if (record.pendingCount) {
+          message += '；待补写 '+record.pendingCount+' 条（下次检查仅补写失败项）';
+        } else message += '；检查或写入失败';
+        var issues = (record.failures || []).slice(0,detailed ? 12 : 2).map(function (problem) {
+          return (problem.scope === 'project' ? '项目' : '共享')+' / '+problem.topic+'：'+reasonLabel(problem.code);
+        });
+        if (!issues.length || record.reasonCode && !(record.failures || []).some(function (p) {return p.code === record.reasonCode;})) issues.unshift(reasonLabel(record.reasonCode));
+        return message + '；' + issues.join('；');
       }
       if (record.outcome === "pending") return "已检查 " + record.chunksChecked + " 块，剩余待续查" + (names ? "；已写入：" + names : "");
-      if (record.outcome === "partial") return "部分写入，其余失败：" + names;
-      if (record.outcome === "error") return record.chunksChecked ? "部分已检查，未完成部分待重试" : "记忆检查或写入失败";
+      if (record.recovered) return '已补处理 '+record.recovered+' 条' + (names ? '；已写入：'+names : '（已存在，无需再写）');
       if (record.outcome === "no-new") return record.resumed ? "已查完剩余材料，本次无新增记忆" : "本轮无需记忆";
       if (record.outcome === "unchanged") return "已检查，已有记录无需重复写入";
       if (record.outcome === "unverified") return "旧记录，无法确认检查结果";

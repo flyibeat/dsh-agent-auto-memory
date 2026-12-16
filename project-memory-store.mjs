@@ -34,7 +34,16 @@ function optionsFor(physicalRoot, request) {
 export function withProjectMemoryStore(root, run) {
   return withMemoryRoot(root, async (physical) => {
     await assertPhysicalDirectory(physical, 'project root')
-    const opts = request => optionsFor(physical, request)
+    // Only the internal batch planner can address catalog pages; public entry points validate first.
+    const opts = request => {
+      const rel = request?.path
+      const prefix = '.agents/.amem-index/'
+      if (typeof rel === 'string' && rel.startsWith(prefix) && /^(?:page-\d+\.json|original\.md)$/.test(rel.slice(prefix.length))) {
+        return { root: physical, rootLabel: 'project memory root', parentSegments: prefix.slice(0, -1).split('/'),
+          parentLabel: 'internal memory catalog', relativePath: rel, expectedTarget: join(physical, rel), request }
+      }
+      return optionsFor(physical, request)
+    }
     await recoverMemoryBatch(physical, opts)
     return run({
       read: path => readMemorySnapshot(opts({ path })),
@@ -47,7 +56,8 @@ export function withProjectMemoryStore(root, run) {
   })
 }
 
-export function writeProjectMemory(root, request) {
+export async function writeProjectMemory(root, request) {
+  validateProjectPath(request?.path)
   return withProjectMemoryStore(root, async store => (await store.write([request]))[0])
 }
 

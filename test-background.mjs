@@ -12,7 +12,7 @@ import { createBackgroundRunner, parseDecision, planEntry } from './background.m
 const ctx = { on() {}, logger: { info() {}, warn() {} } }
 const runner = createBackgroundRunner(ctx, { delivery: 'background', promptPath: path.join(temp, 'missing.md') })
 const main = { id: 's1', header: { origin: undefined, cwd: path.join(temp, 'project') } }
-const child = { id: 's2', header: { origin: 'subagent', cwd: 'D:/DSH_Data/skillhub' } }
+const child = { id: 's2', header: { origin: 'subagent', cwd: path.join(temp, 'project') } }
 assert.equal(runner.schedule({ session: main, turn: 3, kind: 'explicit', cwd: main.header.cwd, model: { provider: 'p', model: 'm' } }), true)
 assert.equal(runner.schedule({ session: child, turn: 3, kind: 'explicit', cwd: child.header.cwd }), false)
 

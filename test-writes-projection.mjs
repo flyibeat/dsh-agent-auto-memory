@@ -26,7 +26,7 @@ const def = createWritesDefinition({})
 test('the key is stable and the definition is well formed', () => {
   assert.equal(WRITES_KEY, 'agentAutoMemoryWrites')
   assert.equal(def.key, WRITES_KEY)
-  assert.equal(def.stateVersion, 2, 'invalidate legacy cached outcomes')
+  assert.equal(def.stateVersion, 3, 'invalidate records lacking failure details')
   assert.equal(typeof def.apply, 'function')
   assert.ok(def.wire && typeof def.wire.view === 'function')
 })
@@ -129,4 +129,15 @@ test('a session without an id never reads the log', () => {
 })
 
 function test(name, body) { body(); console.log('ok - ' + name) }
+test('failure details survive projection without passing through queue bodies or raw exception text',()=>{
+  const row={sessionId:SESSION,at:'2026-01-02',event:'finished',outcome:'partial',writtenEntries:1,pendingCount:1,
+    actions:[{path:'topics/ok.md',operation:'update'}],errors:['no-safe-root-blocks'],
+    failures:[{scope:'project',topic:'later.md',code:'no-safe-root-blocks',body:'private-text',attempts:1}]}
+  writeAudit([JSON.stringify(row)])
+  const projected=writesStateSchema.parse(def.apply(def.init(header,0),{type:'turn/end',data:{}}))
+  assert.equal(projected.records[0].failures[0].topic,'later.md')
+  assert.equal(projected.records[0].reasonCode,'no-safe-root-blocks')
+  assert.doesNotMatch(JSON.stringify(projected),/private-text/)
+})
+
 console.log('writes projection tests passed')
