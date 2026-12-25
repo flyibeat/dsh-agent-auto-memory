@@ -9,6 +9,43 @@ DeepSeek Harness（DSH）的自动记忆基础设施插件，配套使用本仓�
 
 插件不总结对话，也不自行决定记什么；内容决策始终由 Agent 按 Skill 执行。
 
+## 目录用途
+
+仓库内各目录与文件的分工：
+
+| 路径 | 用途 |
+|---|---|
+| `index.js` | `exports` 的 `./full` 入口：一次挂载 checkpoint、writer、background 三项能力（不是六个插件行各自的入口） |
+| `root-entry.js`、`*-entry.js` | `cordis.patch.yml` 六个插件行的入口：root（空聚合行）、checkpoint、writer、project-writer、background、workspace-grant |
+| `cordis.patch.yml` | bundle 声明：向宿主插入上面六个插件行 |
+| `checkpoint.mjs`、`memory-scope.mjs` | 轮末检查与主会话身份校验（子智能体拒绝写入） |
+| `memory-tool.mjs` | 注册 `write_shared_memory`、`write_shared_memory_pair`、`search_memory_topics`、`manage_memory_topic` |
+| `memory-store.mjs`、`atomic-memory-store.mjs`、`memory-transaction.mjs` | 共享记忆存储：路径校验、revision 校验、原子替换、单版备份与成对事务恢复 |
+| `project-memory-tool.mjs`、`project-memory-store.mjs` | `write_project_memory`：按会话工作区向上找项目根，写项目 `AGENTS.md` 与 `.agents/topics/` |
+| `workspace-grant.mjs`、`workspace-grant-entry.js` | 按会话把项目根登记为可写根，让文件工具能写父项目 |
+| `background.mjs`、`background-entry.js` | 后台提取与写盘、回执队列 |
+| `compose.mjs`、`model-policy.mjs`、`settings-state.mjs` | 后台写入的机械合成规则、提取模型选择与回退、回执开关状态 |
+| `memory-maintenance.mjs`、`write-queue.mjs`、`rollback-index.mjs` | 预算整理与主题检索、待写队列、索引回滚 |
+| `topic-catalog.mjs`、`topic-access.mjs` | 分页目录（热/冷索引）维护与成功读取的热度记录 |
+| `writes-projection.mjs`、`writes-route.mjs`、`client.js` | 会话面板投影、已鉴权路由回退、Web 界面客户端 |
+| `tool-audit.mjs` | 专用工具写入的审计记录（写入后台日志） |
+| `locale/` | 插件行与设置界面的中英文文案（`locale/*.json` 为包元信息，`locale/<组件>/*.json` 为各组件文案） |
+| `icon-*.svg` | 插件行在插件管理器里的图标 |
+| `skills/agent-auto-memory/` | 配套技能源码：`SKILL.md`（规则）、`references/`（参考分册）、`scripts/`（无专用工具时的 Python 兼容脚本） |
+| `test-*.mjs`、`test-skill-index.py` | 开发验证用测试（`npm test` 与手动 `node`/`python` 命令） |
+| `.github/workflows/release.yml` | 推送 `v*` 标签时校验版本并构建源码归档、创建 GitHub Release |
+| `package.json` | 包名、版本、exports、bundle 声明与 `files` 清单 |
+| `node_modules/` | 本地开发依赖，不入库（见 `.gitignore`） |
+
+插件运行时写入的文件（不在仓库内）：
+
+- 共享记忆根 `$DSH_AGENTS_HOME/`（默认 `~/.agents/`）：`AGENTS.md` 为根索引，`topics/` 为主题长文，`.amem-index/` 为插件维护的分页目录（`original.md` 是首次迁移前的原根，`page-N.json` 是可分页增长的索引）。
+- 项目记忆根 `<项目根>/`：`AGENTS.md` 与 `.agents/topics/`；项目目录 `.agents/.amem-index/` 同个人 `.amem-index/`。
+- `$DSH_HOME/logs/`：`agent-auto-memory-background.jsonl`（后台与工具写盘审计）、`agent-auto-memory-checkpoint-last.json`（最近一次审计事实）、`agent-auto-memory-checkpoint-history.json`（最近 100 条）、`agent-auto-memory-receipts.json`（回执队列）、`agent-auto-memory-workspace-grant.log`（workspace 授权日志）。
+- `$DSH_HOME/memory-pending/`：后台提取的进度与待写候选，按会话 ID 摘要命名，不存整段对话。
+- `$DSH_HOME/skills/agent-auto-memory/`：按安装说明复制后的配套技能目录（`SKILL.md`、`references/`、`scripts/`）。
+- 系统临时目录下的 `amem-backup/<哈希>/`：每个写入目标的上一版备份（`*.previous`）与来源元数据（`*.json`）。
+
 ## 一个包，六项独立能力
 
 Bundle 安装六个 Cordis 插件行，可在插件管理器分别启停：
