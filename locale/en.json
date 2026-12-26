@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Agent automatic memory",
-    "description": "Automatic memory infrastructure for DeepSeek Harness: turn-end checkpoint reminders and a revision-checked shared-memory writer."
+    "description": "Bundle entry. Choose background (default) or main chat under End-of-turn memory. The components below check, write and grant workspace access."
   }
 }

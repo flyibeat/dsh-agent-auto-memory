@@ -7,7 +7,7 @@
 
 | 配套项 | 是什么 | 缺了会怎样 | 分发渠道 |
 |---|---|---|---|
-| dsh-agent-auto-memory | 本技能的 DSH 配套插件：writer 注册 `write_shared_memory` 与 `write_shared_memory_pair`、project-writer 注册 `write_project_memory`、checkpoint 做轮末提醒、workspace-grant 按会话授权项目根 | 没有三个写入工具 → 每写一次共享/项目记忆都要过沙箱授权；轮末提醒也没了，容易漏写 | 公开仓库 https://github.com/flyibeat/dsh-agent-auto-memory；安装前核对仓库说明及目标 profile，版本不写死 |
+| dsh-agent-auto-memory | 本技能的 DSH 配套插件：writer 注册 `write_shared_memory` 与 `write_shared_memory_pair`、project-writer 注册 `write_project_memory`、checkpoint 判断何时检查，background 在后台提取并写入、workspace-grant 按会话授权项目根 | 没有三个写入工具 → 每写一次共享/项目记忆都要过沙箱授权；轮末提醒也没了，容易漏写 | 公开仓库 https://github.com/flyibeat/dsh-agent-auto-memory，安装命令固定正式版 tag #v1.8.0；升级插件正式版号时同步改 install_notice.py 的 COMPANIONS.how，安装前仍须核对目标 profile 与兼容性 |
 | dsh-tdai-memory | 第二层记忆：L0 原始对话 / L1 结构化记忆 / L2-L3 场景与画像，注册 `tdai_memory_search`、`tdai_conversation_search` | 少一层「自动捕获 + 按消息召回」，本技能其余能力不受影响 | npm 包名 dsh-tdai-memory；安装前核对当前来源和兼容版本 |
 
 **渠道差异必须照实核对**：公开仓库坐标用于定位固定依赖，不是目标机用户名。安装前读取当前分发说明；只有确认 npm 包可用时才给 npm 装法，仓库装法按对应 README 和目标 profile 执行。

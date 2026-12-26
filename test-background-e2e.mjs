@@ -66,10 +66,9 @@ assert.ok(fs.existsSync(target), 'topic written')
 const topic = fs.readFileSync(target, 'utf8')
 assert.ok(topic.includes('## 后台写入器测试条目（'), 'entry heading with date')
 assert.ok(topic.includes('结论：后台写入可用。'), 'body preserved')
-let receipts = []
-for (let i = 0; i < 40 && !receipts.length; i++) { receipts = takeReceipts('s1'); if (!receipts.length) await new Promise((r) => setTimeout(r, 50)) }
-assert.equal(receipts.length, 1, 'receipt queued')
-assert.ok(receipts[0].path.includes('通用经验-主.md'), 'receipt path')
+const firstWritten = await finished(session, 1)
+assert.equal(firstWritten.receipt, false, 'default: no next-turn notification')
+assert.deepEqual(takeReceipts('s1'), [], 'default successful write stays out of chat')
 const rootAfter = fs.readFileSync(rootFile, 'utf8')
 assert.ok(rootAfter.includes('\x60topics/通用经验-主.md\x60'), 'existing index row kept')
 const log = fs.readFileSync(audit, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
@@ -78,7 +77,7 @@ const actual = log.find((row) => row.event === 'finished' && row.outcome === 'wr
 assert.ok(actual,'written audit')
 assert.equal(actual.writtenEntries,1)
 assert.deepEqual(actual.actions.map(row=>row.path),['topics/通用经验-主.md','AGENTS.md'],'root refresh is a file action, not a second receipt')
-// Existing-topic update: exercises the async revision path and the second receipt.
+// Existing-topic update: exercise explicit notification opt-in.
 fs.writeFileSync(target, '# 通用经验-主\n\n> 说明\n\n## 旧条目（2026-12-01）\n\n旧正文\n', 'utf8')
 const ctx2 = {
   on(event, fn) { const list = handlers.get(event) || []; list.push(fn); handlers.set(event, list) },
@@ -91,7 +90,7 @@ const emit2 = emit
 emit2('session/event', session2, { type: 'turn/start', data: { turn: 2 } })
 emit2('session/event', session2, { type: 'user/message', data: { message: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '再记一条' }] } } })
 emit2('session/event', session2, { type: 'assistant/message', data: { message: { role: 'assistant', content: [{ type: 'text', text: '好' }] } } })
-assert.equal(runner2.schedule({ session: session2, turn: 2, kind: 'routine', cwd: session2.header.cwd, model: { provider: 'fake', model: 'fake' } }), true)
+assert.equal(runner2.schedule({ session: session2, turn: 2, notify: () => true, kind: 'routine', cwd: session2.header.cwd, model: { provider: 'fake', model: 'fake' } }), true)
 emit2('session/event', session2, { type: 'turn/end', data: { turn: 2, reason: { kind: 'completed' } } })
 let updated = false
 const deadline2 = Date.now() + 3000
@@ -101,7 +100,7 @@ const afterUpdate = fs.readFileSync(target, 'utf8')
 assert.ok(afterUpdate.includes('旧条目（2026-12-01）'), 'old entry preserved')
 let receipts2 = []
 for (let i = 0; i < 40 && !receipts2.length; i++) { receipts2 = takeReceipts('s2'); if (!receipts2.length) await new Promise((r) => setTimeout(r, 50)) }
-assert.equal(receipts2.length, 1, 'second receipt queued')
+assert.equal(receipts2.length, 1, 'explicitly requested receipt queued')
 
 const messages = []
 const modelQueue = []

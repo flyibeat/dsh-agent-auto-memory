@@ -18,10 +18,11 @@ window.__ModuleLoader__.load({
       return route && route.provider && route.model ? JSON.stringify([route.provider, route.model]) : '';
     }
 
+    const unavailable = { status: 'unavailable', writable: false };
     function useForm(form) {
       return react.useSyncExternalStore(
-        react.useCallback(function (notify) { return form.subscribe(notify); }, [form]),
-        react.useCallback(function () { return form.getSnapshot(); }, [form]));
+        react.useCallback(function (notify) { return form ? form.subscribe(notify) : function () {}; }, [form]),
+        react.useCallback(function () { return form ? form.getSnapshot() : unavailable; }, [form]));
     }
 
     // Host services return a catalog. The DSH Client Remote wraps it in a RemoteResult.
@@ -37,9 +38,10 @@ window.__ModuleLoader__.load({
       return data;
     }
 
-    function useCatalog(load, generation) {
+    function useCatalog(load, generation, enabled) {
       var [catalog, setCatalog] = react.useState({ groups: [], loading: true });
       react.useEffect(function () {
+        if (!enabled) return;
         var disposed = false;
         setCatalog(previous => ({ ...previous, loading: true, failed: false }));
         load().then(function (value) {
@@ -52,7 +54,7 @@ window.__ModuleLoader__.load({
           setCatalog(previous => ({ ...previous, loading: false, failed: true, badFormat: error?.message === 'catalog-format' }));
         });
         return function () { disposed = true; };
-      }, [load, generation]);
+      }, [load, generation, enabled]);
       return catalog;
     }
 
@@ -64,13 +66,309 @@ window.__ModuleLoader__.load({
       return (record.preferredModel || '指定模型') + '（' + (causes[record.modelFallbackReason] || '不可用') + '）→ ' + route;
     }
 
-    function Card({ background, checkpoint, load, chooseModel }) {
+    var labels = {
+      zh: {
+        rules: "检查条件与频率",
+        policy: "检查策略",
+        strict: "按工作变化检查（默认）",
+        trigger: "工作变化或关键词",
+        manual: "仅处理写入异常",
+        ruleHint: "常规检查需要工作信号，达到间隔不代表一定写入。明确要求记住、收尾语和写入异常不等间隔。",
+        manualHint: "不做常规检查。仍处理专用工具写入失败，以及已启用的直接改写检测。",
+        minUserTurns: "常规检查间隔（用户轮次）",
+        triggerWords: "触发词（每行一个，留空用内置词）",
+        detectSuspicious: "检测通过命令直接改写记忆文件",
+        maintenance: "记忆整理与索引",
+        autoMaintain: "自动整理超预算记忆和主题索引",
+        hotLimit: "根索引最多常驻主题数",
+        isolateDays: "冷主题闲置隔离天数（0 关闭）",
+        maintHint: "仅对有使用历史的低频主题生效。隔离可恢复，不删除正文。关闭自动整理不会关闭写入时的预算检查。",
+        limits: "后台提取与用量限制",
+        dryRun: "仅预演后台提取，不写入记忆",
+        dryHint: "预演仍会调用模型，可能收费；暂停后台写入与自动整理，不拦截主会话主动写入。",
+        paused: "后台预演已开启，自动整理暂停。",
+        maxEntries: "每块最多提取条数",
+        maxChunksPerCheck: "每次最多检查块数",
+        maxTranscriptChars: "每块材料长度上限（UTF-16 单元）",
+        modelTimeoutMs: "模型请求超时（毫秒）",
+        chunksHint: "较小的分块或较多的检查块可能增加请求次数和费用。已排队的任务保留原参数。",
+        diagnostics: "记录与诊断",
+        auditHistoryLimit: "保留检查标记数（0 仅留最新）",
+        maxRemembered: "轮末去重记录上限",
+        audit: "记录工作区授权与撤销日志",
+        safe: "这里只控制记录，不改变任何目录的写入权限。",
+        grantOff: "工作区授权组件不可用。",
+        save: "保存",
+        invalid: "请输入范围内的整数：",
+        restore: "恢复默认",
+        oldBg: "旧设置阻止了后台任务。允许后台组件接收任务",
+        oldNote: "解除旧配置对通知的限制",
+        heading: "轮末记忆总结",
+        mode: "执行方式",
+        bg: "后台执行（默认）",
+        inline: "主会话执行（插入检查指令）",
+        bgInfo: "回复结束后单独调用提取模型，可能产生费用。不会在聊天里插入检查指令。",
+        inlineInfo: "检查时在聊天里插入“记忆沉淀检查”指令。改选后台后会单独调用模型，可能产生费用。",
+        notify: "后台写入成功后，在下一轮开头通知我",
+        notifyInfo: "开启后会向下一轮发送通知指令。关闭时仍可在会话侧栏「记忆写入」查看记录。",
+        noNotify: "后台组件已配置为不发送通知。",
+        readOnly: "当前连接只能查看设置，未保存任何更改。",
+        loading: "正在确认执行方式…",
+        unavailable: "执行方式不可用，请检查「轮末检查」是否启用。",
+        off: "检查未运行，请确认已启用「轮末检查」组件。",
+        pause: "后台未运行：请启用「后台提取与写入」。不会改在主会话里执行。",
+        unknown: "未能确认组件运行状态。下方显示的是已保存的设置。",
+        bgLive: "当前生效：后台执行",
+        frontLive: "当前生效：主会话执行",
+        dry: "当前为后台预演，不写入记忆。",
+        change: "切换后自动保存，下次检查生效。",
+        refresh: "刷新状态",
+        details: "六个组件分别做什么？",
+        root: "插件入口：标识整套插件，不单独触发记忆检查。",
+        checkpoint: "轮末检查：判断何时需要总结，并按上面的方式执行。",
+        background: "后台提取与写入：在回复结束后处理记忆，并提供写入记录。",
+        writer: "共享记忆写入：保存跨领域通用经验。",
+        project: "项目记忆写入：保存当前项目或领域的规则与经验。",
+        grant: "工作区授权：按会话向文件工具开放所属项目根的写权限。",
+        noticeLabel: "通知设置",
+        saving: "正在保存…",
+        saved: "已保存，下次检查生效。",
+        failed: "未保存。请确认有写入权限，刷新后重试。",
+        legacy: "当前宿主未提供执行方式设置，请刷新页面并确认插件版本。",
+      },
+      en: {
+        rules: "Check triggers and frequency",
+        policy: "Check policy",
+        strict: "Work changes (default)",
+        trigger: "Work changes or keywords",
+        manual: "Write problems only",
+        ruleHint: "Regular checks require a signal. Explicit requests, closing messages and write problems bypass the interval.",
+        manualHint: "Skips routine checks. Failed writes and enabled direct-write detection remain active.",
+        minUserTurns: "Regular interval (user turns)",
+        triggerWords: "Trigger words (one per line; empty for built-ins)",
+        detectSuspicious: "Detect direct writes through commands",
+        maintenance: "Maintenance and indexing",
+        autoMaintain: "Maintain memory budgets and indexes",
+        hotLimit: "Maximum hot topics",
+        isolateDays: "Inactive days before isolation (0 disables)",
+        maintHint: "Only applies to previously used cold topics. Isolation is reversible. Budget checks remain active even without maintenance.",
+        limits: "Background extraction and limits",
+        dryRun: "Preview background extraction only",
+        dryHint: "Preview still calls the model and can cost money. It pauses background writes and maintenance, not direct tools.",
+        paused: "Preview is on. Automatic maintenance is paused.",
+        maxEntries: "Entries per chunk",
+        maxChunksPerCheck: "Chunks per check",
+        maxTranscriptChars: "Chunk length (UTF-16 units)",
+        modelTimeoutMs: "Model timeout (ms)",
+        chunksHint: "Smaller or more chunks may increase requests and cost. Queued tasks keep their original options.",
+        diagnostics: "Records and diagnostics",
+        auditHistoryLimit: "Check markers (0 keeps only the latest)",
+        maxRemembered: "Turn deduplication limit",
+        audit: "Log workspace grants and revocations",
+        safe: "This only affects logs, never write permissions.",
+        grantOff: "Workspace access is unavailable.",
+        save: "Save",
+        invalid: "Enter an integer in this range: ",
+        restore: "Reset",
+        oldBg: "Allow the worker to receive jobs blocked by a legacy setting",
+        oldNote: "Clear legacy notification restriction",
+        heading: "End-of-turn memory",
+        mode: "Run in",
+        bg: "Background (default)",
+        inline: "Main chat (insert a check prompt)",
+        bgInfo: "Runs a separate, potentially billable model request after the reply. No check prompt appears in chat.",
+        inlineInfo: "Adds a visible memory check prompt for the main conversation to process.",
+        notify: "Notify me at the start of the next turn after a background write",
+        notifyInfo: "Enabling this sends a notification prompt next turn. With it off, records remain in the session panel.",
+        noNotify: "Notifications are disabled by the background component.",
+        readOnly: "Settings are read-only on this connection.",
+        loading: "Checking execution mode…",
+        unavailable: "Mode unavailable. Check that the turn-end component is enabled.",
+        off: "Inactive: enable the turn-end component below.",
+        pause: "Inactive: enable background extraction below. It will not fall back to the main chat.",
+        unknown: "Unable to verify running components. The saved choice is shown below.",
+        bgLive: "Active: background",
+        frontLive: "Active: main chat",
+        dry: "Background dry run: no memory is saved.",
+        change: "Changes are saved automatically for the next check.",
+        refresh: "Refresh status",
+        details: "What do the six components do?",
+        root: "Bundle entry: identifies the plugin; does not run checks.",
+        checkpoint: "Turn-end check: decides when and how to run.",
+        background: "Background extraction: runs after the reply and provides write history.",
+        writer: "Shared writer: saves reusable knowledge across domains.",
+        project: "Project writer: saves project or domain knowledge.",
+        grant: "Workspace access: grants file tools session-scoped project-root write access.",
+        noticeLabel: "Notification preference",
+        saving: "Saving…",
+        saved: "Saved for the next check.",
+        failed: "Not saved. Check write access and refresh to try again.",
+        legacy: "Mode controls unavailable. Refresh and check the plugin version.",
+      },
+    };
+
+    // Read live phases on the existing Host connection, not from the model selector or an audit row.
+    async function readParts(remote) {
+      const reply = await remote.pluginManager.listPlugins();
+      const list = reply?.ok === true ? reply.value : reply;
+      if (!Array.isArray(list)) throw new Error('unavailable');
+      const phase = function (part) {
+        const item = list.find(item => item.moduleName === BUNDLE + '/' + part);
+        if (!item) return false;
+        if (item.enabled === false || item.fiberPhase === 'failed') return false;
+        return item.enabled === true && item.fiberPhase === 'active' ? true : null;
+      };
+      return { check: phase('checkpoint'), worker: phase('background') };
+    }
+
+    function executionState(cp, bg, live) {
+      if (live?.check === false || cp.value?.enabled === false) return 'off';
+      if (cp.status === 'loading') return 'loading';
+      if (cp.status !== 'ready') return 'unavailable';
+      if (!['inline', 'background'].includes(cp.value?.delivery)) return 'legacy';
+      const inline = cp.value.delivery === 'inline';
+      if (!inline && (live?.worker === false || bg.value?.enabled === false || bg.value?.delivery === 'inline')) return 'pause';
+      if (live === null) return 'loading';
+      if (!live?.check) return 'unknown';
+      if (inline) return 'frontLive';
+      if (!live.worker || bg.status !== 'ready') return 'unknown';
+      return bg.value?.dryRun ? 'dry' : 'bgLive';
+    }
+
+    function ModeControl({ checkpoint, cp, bg, t, parts, watchParts, save, saving }) {
+      const [live, update] = react.useState(null);
+      const [version, refresh] = react.useState(0);
+      const reload = react.useCallback(() => refresh(n => n + 1), []);
+      react.useEffect(() => watchParts(reload), [watchParts, reload]);
+      react.useEffect(() => {
+        let current = true;
+        update(null);
+        parts().then(value => { if (current) update(value); }, () => { if (current) update({}); });
+        return () => { current = false; };
+      }, [parts, version, cp.status, bg.status]);
+      const state = executionState(cp, bg, live);
+      const mode = cp.status === 'ready' ? cp.value?.delivery : undefined;
+      const valid = mode === 'inline' || mode === 'background';
+      const locked = saving || !valid || !cp.writable;
+      const quiet = bg.value?.receipt === 'none';
+      const mutate = (key, value) => save(t(key === 'delivery' ? 'mode' : 'noticeLabel'),
+        () => checkpoint.mutate([{ op: 'set', path: [key], value }], cp.revision));
+      return h('section', { style: { ...column, gap: '8px' }, 'aria-label': t('heading') },
+        h('div', { style: { ...row, justifyContent: 'space-between', flexWrap: 'wrap' } },
+          h('strong', null, t('heading')),
+          h('button', { type: 'button', onClick: reload, disabled: saving }, t('refresh'))),
+        h('div', { style: { ...note, opacity: 1, fontWeight: 600 }, role: 'status' }, t(state)),
+        h('label', { style: column }, t('mode'),
+          h('select', { 'aria-label': t('mode'), style: field, value: valid ? mode : '', disabled: locked,
+            onChange: event => mutate('delivery', event.target.value) },
+            !valid ? h('option', { value: '', disabled: true }, '—') : null,
+            h('option', { value: 'background' }, t('bg')),
+            h('option', { value: 'inline' }, t('inline')))),
+        valid ? h('div', { style: note }, t(mode === 'inline' ? 'inlineInfo' : 'bgInfo')) : null,
+        mode === 'background' ? h('div', { style: column },
+          h('label', { style: { ...row, alignItems: 'baseline' } },
+            h('input', { type: 'checkbox', checked: !quiet && cp.value?.receipt === true, disabled: locked || quiet,
+              onChange: event => mutate('receipt', event.target.checked) }), t('notify')),
+          h('div', { style: note }, t(quiet ? 'noNotify' : 'notifyInfo'))) : null,
+        valid ? h('div', { style: note }, t(cp.writable ? 'change' : 'readOnly')) : null);
+    }
+
+    // Also give users a readable legend on hosts that only show raw row IDs.
+    function PartsGuide({ t }) {
+      const keys = { root: 'root', checkpoint: 'checkpoint', background: 'background', writer: 'writer',
+        'project-writer': 'project', 'workspace-grant': 'grant' };
+      return h('details', null, h('summary', { style: { cursor: 'pointer' } }, t('details')),
+        h('div', { style: { ...column, marginTop: '8px' } }, Object.entries(keys).map(([id, key]) =>
+          h('div', { key: id, style: { overflowWrap: 'anywhere' } }, t(key), ' ', h('code', { style: note }, id)))));
+    }
+
+    // Numeric limits and trigger words are drafts until explicitly saved. A host refresh
+    // replaces the draft when that field changes; unrelated updates preserve the edit.
+    function SettingEditor({ name, initial, min, max, standard, locked, commit, t }) {
+      const text = name === 'triggerWords';
+      const [draft, edit] = react.useState(initial);
+      const number = Number(draft);
+      const valid = text || (draft.trim() && Number.isSafeInteger(number) && number >= min && number <= max);
+      const input = { value: draft, disabled: locked, style: field, 'aria-label': t(name),
+        'aria-invalid': !valid, onChange: e => edit(e.target.value) };
+      const apply = () => commit(name, text ? Array.from(new Set(draft.split(/\r?\n/).map(v => v.trim()).filter(Boolean))) : number);
+      return h('div', { style: column },
+        h('label', { style: column }, t(name), text ? h('textarea', { ...input, rows: 3 })
+          : h('input', { ...input, type: 'number', min, max, step: 1 })),
+        !valid ? h('div', { role: 'alert', style: note }, t('invalid') + min + ' – ' + max) : null,
+        h('div', { style: { ...row, flexWrap: 'wrap' } },
+          h('button', { type: 'button', disabled: locked || !valid || draft === initial, onClick: apply }, t('save')),
+          h('button', { type: 'button', disabled: locked || (initial === String(standard) && draft === initial),
+            onClick: () => { edit(String(standard)); if (initial !== String(standard)) return commit(name, text ? [] : standard); } }, t('restore'))));
+    }
+
+    function AdvancedSettings({ cp, bg, checkpoint, background, grant, saving, save, feedback, compact, t }) {
+      const grantView = useForm(grant);
+      const group = (title, ...children) => h('details', { style: { minWidth: 0 } },
+        h('summary', { style: { fontWeight: 600, cursor: 'pointer' } }, t(title)),
+        h('div', { style: { ...column, gap: '12px', padding: '12px 0' } }, ...children,
+          feedback ? h('div', { role: feedback.error ? 'alert' : 'status', style: note }, feedback.text) : null));
+      const hint = key => h('div', { style: note }, t(key));
+      function controls(form, snapshot) {
+        const value = snapshot.value || {};
+        const locked = saving || snapshot.status !== 'ready' || !snapshot.writable;
+        const commit = (name, next) => save(t(name === 'mode' ? 'policy' : name), () => form.mutate([
+          { op: 'set', path: [name], value: next },
+        ], snapshot.revision));
+        return { value, locked, commit,
+          toggle(name, standard, disabled) {
+            return h('label', { style: { ...row, alignItems: 'baseline' } },
+              h('input', { type: 'checkbox', checked: snapshot.status === 'ready' && (value[name] ?? standard),
+                disabled: locked || !!disabled, onChange: e => commit(name, e.target.checked) }), t(name));
+          },
+          field(name, standard, min = 1, max = Number.MAX_SAFE_INTEGER, disabled = false) {
+            const initial = name === 'triggerWords' ? (value[name] || []).join('\n') : String(value[name] ?? standard);
+            return h(SettingEditor, { key: name + ':' + initial, name, initial, min, max, standard, locked: locked || disabled, commit, t });
+          },
+        };
+      }
+      const checks = controls(checkpoint, cp);
+      const worker = controls(background, bg);
+      const workspace = controls(grant, grantView);
+      const strategy = checks.value.mode || 'strict';
+      const preview = worker.value.dryRun === true;
+      const paused = preview || worker.value.autoMaintain === false;
+      const legacy = (name, next, key) => h('button', { type: 'button', disabled: worker.locked,
+        onClick: () => save(t(key), () => background.mutate([{ op: 'set', path: [name], value: next }], bg.revision)) }, t(key));
+      return h(react.Fragment, null,
+        cp.status === 'ready' ? group('rules',
+          h('label', { style: column }, t('policy'), h('select', { style: field, value: strategy, disabled: checks.locked,
+            onChange: e => checks.commit('mode', e.target.value) },
+            h('option', { value: 'strict' }, t('strict')), h('option', { value: 'trigger-aware' }, t('trigger')),
+            h('option', { value: 'manual' }, t('manual')))),
+          hint(strategy === 'manual' ? 'manualHint' : 'ruleHint'),
+          strategy !== 'manual' ? checks.field('minUserTurns', 3, 1, 100) : null,
+          strategy === 'trigger-aware' ? checks.field('triggerWords', '') : null,
+          checks.toggle('detectSuspicious', true)) : null,
+        !compact && bg.status === 'ready' && (checks.value.delivery === 'background' || preview) ? group('limits',
+          worker.value.delivery === 'inline' ? legacy('delivery', 'background', 'oldBg') : null,
+          worker.value.receipt === 'none' ? legacy('receipt', 'next-turn', 'oldNote') : null,
+          worker.toggle('dryRun', false), hint('dryHint'), worker.field('modelTimeoutMs', 90000, 1, 2147483647),
+          worker.field('maxTranscriptChars', 6000, 5), worker.field('maxChunksPerCheck', 4, 1, 8),
+          worker.field('maxEntries', 4, 1, 8), hint('chunksHint')) : null,
+        !compact && bg.status === 'ready' ? group('maintenance',
+          worker.toggle('autoMaintain', true, preview), preview ? hint('paused') : null,
+          worker.field('hotLimit', 48, 1, Number.MAX_SAFE_INTEGER, paused),
+          worker.field('isolateDays', 180, 0, Number.MAX_SAFE_INTEGER, paused), hint('maintHint')) : null,
+        !compact ? group('diagnostics',
+          cp.status === 'ready' ? checks.field('auditHistoryLimit', 100, 0, 1000) : null,
+          cp.status === 'ready' ? checks.field('maxRemembered', 256, 1, 10000) : null,
+          grantView.status === 'ready' ? workspace.toggle('audit', true) : hint('grantOff'), hint('safe')) : null);
+    }
+
+    function Card({ background, checkpoint, grant, load, chooseModel, parts, watchParts, compact, t = key => labels.zh[key] }) {
       var bg = useForm(background);
       var cp = useForm(checkpoint);
       var [generation, reload] = react.useState(0);
       var [saving, setSaving] = react.useState(false);
       var [feedback, setFeedback] = react.useState(null);
-      var catalog = useCatalog(load, generation);
+      var showModels = !compact && cp.status === 'ready' && cp.value?.delivery === 'background';
+      var catalog = useCatalog(load, generation, showModels);
       var value = bg.value || {};
       var selected = routeKey(value.model);
       var effort = value.reasoningEffort || '';
@@ -96,9 +394,9 @@ window.__ModuleLoader__.load({
         setFeedback(null);
         try {
           if (!await action()) throw new Error('rejected');
-          setFeedback({ text: label + '已保存。' });
+          setFeedback({ text: label + ' · ' + t('saved') });
         } catch {
-          setFeedback({ error: true, text: label + '未保存，请确认设置可写，刷新页面后重试。' });
+          setFeedback({ error: true, text: label + ' · ' + t('failed') });
         } finally { setSaving(false); }
       }
       function changeModel(event) {
@@ -115,49 +413,47 @@ window.__ModuleLoader__.load({
         : catalog.partial ? (selected && !found ? '部分供应商不可用，暂时无法确认已选模型。已保留原设置。' : '仅显示加载成功的供应商，部分模型暂不可用。')
         : selected && !found ? '原模型不在当前目录中。可重新选择，或改为跟随会话。' : '';
       return h('section', { 'aria-label': '自动记忆设置', style: { ...column, gap: '12px', padding: '4px 0' } },
-        h('div', { style: column },
-          h('div', { style: { ...row, flexWrap: 'wrap', justifyContent: 'space-between' } },
-            h('strong', null, '记忆提取模型',
-              catalog.count > 0 ? h('span', { style: note }, ' · ' + catalog.count + ' 个可选') : null),
-            h('button', { type: 'button', disabled: catalog.loading || saving, onClick: () => reload(n => n + 1) },
-              catalog.loading ? '刷新中…' : '刷新列表')),
-          h('select', { 'aria-label': '记忆提取模型', value: selected, disabled: locked || catalog.loading, onChange: changeModel, style: field },
-            h('option', { value: '' }, '跟随当前会话模型'),
-            selected && !found ? h('option', { value: selected, disabled: true }, value.model.provider + ' / ' + value.model.model + '（已保存）') : null,
-            choices),
-          selected ? h('div', { style: note }, '已选：' + value.model.provider + ' / ' + value.model.model) : null,
-          h('div', { style: note }, '更改即保存，仅影响本配置的后台记忆检查。切换模型会重置思考强度，不改变聊天模型。'),
-          hint ? h('div', { role: 'status', style: note }, hint) : null),
-        h('label', { style: column }, h('strong', null, '思考强度'),
-          h('select', { 'aria-label': '思考强度', value: effort, style: field,
-            disabled: locked || catalog.loading || (!efforts.size && !effort),
-            onChange: event => {
-              var id = event.target.value;
-              return save('思考强度', () => background.mutate([
-                { op: 'set', path: ['reasoningEffort'], value: id },
-              ], bg.revision));
-            } },
-            h('option', { value: '' }, '使用模型默认值'),
-            effort && !efforts.has(effort) ? h('option', { value: effort, disabled: true },
-              effort + (catalog.loading || catalog.failed ? '（已保存）' : '（不在目录中，不支持时使用默认值）')) : null,
-            Array.from(efforts, ([id, name]) => h('option', { key: id, value: id }, name === id ? id : name + ' · ' + id))),
-          !catalog.count ? h('span', { style: note }, catalog.loading ? '正在读取模型档位…' : '暂无可用模型，暂不能选择思考档位。')
-            : !efforts.size && (!selected || found) ? h('span', { style: note }, '未提供可选档位，使用模型默认值。')
-            : !selected ? h('span', { style: note }, '跟随会话时，仅对支持所选档位的模型生效。') : null),
-        h('div', { style: column },
-          h('label', { style: row }, h('input', { type: 'checkbox', checked: bg.status === 'ready' && value.fallbackToSession !== false, disabled: locked || !selected,
-            onChange: event => { var on = event.target.checked; return save('模型回退', () => background.set('fallbackToSession', on)); } }),
-            '指定模型不可用时回退到会话模型'),
-          h('div', { style: note }, '仅在指定模型时生效。回退会把同一材料发给会话模型，使用其默认档位；每次检查最多额外请求一次，可能产生费用。')),
-        h('label', { style: row }, h('input', { type: 'checkbox', checked: cp.status === 'ready' && cp.value?.receipt !== false,
-          disabled: saving || cp.status !== 'ready' || !cp.writable,
-          onChange: event => { var on = event.target.checked; return save('回执设置', () => checkpoint.set('receipt', on)); } }),
-          '下一轮开头告知已后台记入的内容'),
-        cp.status !== 'ready' || !cp.writable ? h('div', { style: note }, cp.status === 'loading' ? '正在读取回执设置…'
-          : cp.status === 'ready' ? '回执设置为只读。' : '回执设置不可用，请确认检查点组件已启用。') : null,
+        h(ModeControl, { checkpoint, cp, bg, t, parts, watchParts, save, saving }),
         saving || feedback ? h('div', { role: feedback?.error ? 'alert' : 'status', style: feedback?.error ? { fontWeight: 600 } : note },
-          saving ? '正在保存…' : feedback.text) : null,
-        h('div', { style: note }, '最近使用模型：' + (bg.status === 'loading' ? '读取中…' : bg.status !== 'ready' ? '不可用' : value.lastModel || '暂无记录')),
+          saving ? t('saving') : feedback.text) : null,
+        !compact ? h(PartsGuide, { t }) : null,
+        h(AdvancedSettings, { cp, bg, checkpoint, background, grant, saving, save, feedback, compact, t }),
+        showModels ? h(react.Fragment, null,
+          h('div', { style: column },
+            h('div', { style: { ...row, flexWrap: 'wrap', justifyContent: 'space-between' } },
+              h('strong', null, '记忆提取模型',
+                catalog.count > 0 ? h('span', { style: note }, ' · ' + catalog.count + ' 个可选') : null),
+              h('button', { type: 'button', disabled: catalog.loading || saving, onClick: () => reload(n => n + 1) },
+                catalog.loading ? '刷新中…' : '刷新列表')),
+            h('select', { 'aria-label': '记忆提取模型', value: selected, disabled: locked || catalog.loading, onChange: changeModel, style: field },
+              h('option', { value: '' }, '跟随当前会话模型'),
+              selected && !found ? h('option', { value: selected, disabled: true }, value.model.provider + ' / ' + value.model.model + '（已保存）') : null,
+              choices),
+            selected ? h('div', { style: note }, '已选：' + value.model.provider + ' / ' + value.model.model) : null,
+            h('div', { style: note }, '更改即保存，仅影响本配置的后台记忆检查。切换模型会重置思考强度，不改变聊天模型。'),
+            hint ? h('div', { role: 'status', style: note }, hint) : null),
+          h('label', { style: column }, h('strong', null, '思考强度'),
+            h('select', { 'aria-label': '思考强度', value: effort, style: field,
+              disabled: locked || catalog.loading || (!efforts.size && !effort),
+              onChange: event => {
+                var id = event.target.value;
+                return save('思考强度', () => background.mutate([
+                  { op: 'set', path: ['reasoningEffort'], value: id },
+                ], bg.revision));
+              } },
+              h('option', { value: '' }, '使用模型默认值'),
+              effort && !efforts.has(effort) ? h('option', { value: effort, disabled: true },
+                effort + (catalog.loading || catalog.failed ? '（已保存）' : '（不在目录中，不支持时使用默认值）')) : null,
+              Array.from(efforts, ([id, name]) => h('option', { key: id, value: id }, name === id ? id : name + ' · ' + id))),
+            !catalog.count ? h('span', { style: note }, catalog.loading ? '正在读取模型档位…' : '暂无可用模型，暂不能选择思考档位。')
+              : !efforts.size && (!selected || found) ? h('span', { style: note }, '未提供可选档位，使用模型默认值。')
+              : !selected ? h('span', { style: note }, '跟随会话时，仅对支持所选档位的模型生效。') : null),
+          h('div', { style: column },
+            h('label', { style: row }, h('input', { type: 'checkbox', checked: bg.status === 'ready' && value.fallbackToSession !== false, disabled: locked || !selected,
+              onChange: event => { var on = event.target.checked; return save('模型回退', () => background.set('fallbackToSession', on)); } }),
+              '指定模型不可用时回退到会话模型'),
+            h('div', { style: note }, '仅在指定模型时生效。回退会把同一材料发给会话模型，使用其默认档位；每次检查最多额外请求一次，可能产生费用。')),
+          h('div', { style: note }, '最近使用模型：' + (bg.status === 'loading' ? '读取中…' : bg.status !== 'ready' ? '不可用' : value.lastModel || '暂无记录'))) : null,
         cp.value?.lastWrite ? h('div', { style: note }, '最近写入：' + cp.value.lastWrite) : null);
     }
 
@@ -258,6 +554,7 @@ window.__ModuleLoader__.load({
       if (record.outcome === "incomplete") return "记忆检查未完成";
       if (record.outcome === "skipped") {
         switch (record.reasonCode) {
+          case "background-unavailable": return "未检查：后台组件不可用，未向主会话发送指令";
           case "empty-transcript": return "未检查：没有可用的对话材料";
           case "turn-incomplete": return "未检查：会话轮次未完成";
           case "range-unavailable": return "未检查：无法读取完整对话范围";
@@ -442,9 +739,25 @@ window.__ModuleLoader__.load({
       var slots = ctx.slots;
       if (!slots || typeof slots.register !== "function") return;
       var background = ctx.configForms.get('agent-auto-memory-background');
+      var locale = typeof ctx.get === 'function' ? ctx.get('locale') : ctx.locale;
+      var translate = key => labels.zh[key];
+      if (locale?.register && locale?.bind && typeof ctx.effect === 'function') {
+        const namespace = BUNDLE + '.preferences';
+        ctx.effect(() => locale.register(namespace, labels), 'auto-memory settings translations');
+        translate = locale.bind(namespace);
+      }
       var settings = {
+        t: translate,
+        parts: () => readParts(ctx.remote),
+        watchParts: function (fn) {
+          try {
+            const stop = ctx.remote.$on?.('plugin-manager/changed', fn);
+            return typeof stop === 'function' ? stop : undefined;
+          } catch { return undefined; }
+        },
         background: background,
         checkpoint: ctx.configForms.get('agent-auto-memory-checkpoint'),
+        grant: ctx.configForms.get('agent-auto-memory-workspace-grant'),
         load: function () { return readCatalog(ctx.remote.models); },
         chooseModel: function (key, revision) {
           var [provider, model] = key ? JSON.parse(key) : ['', ''];
@@ -465,7 +778,20 @@ window.__ModuleLoader__.load({
         if (done || registeredEntry) return;
         if (!seatReady()) return;
         try {
-          dispose = slots.register({ name: SEAT, key: BUNDLE, inject: inject }, Card);
+          const main = slots.register({ name: SEAT, key: BUNDLE, inject: inject }, Card);
+          let component;
+          // Support both the bundle page and the checkpoint's own settings page.
+          try {
+            component = slots.register({ name: 'plugins.row.config', key: BUNDLE + '#agent-auto-memory-checkpoint',
+              inject: () => ({ ...settings, compact: true }) }, function CheckpointPage(props) {
+              return props.view === 'summary' ? settings.t('checkpoint') : h(Card, props);
+            });
+          } catch { /* Older Hosts only offer the bundle slot. */ }
+          dispose = function () {
+            if (registeredEntry === dispose) registeredEntry = null;
+            if (typeof component === 'function') component();
+            if (typeof main === 'function') main();
+          };
           registeredEntry = dispose;
           done = true;
         } catch (e) {

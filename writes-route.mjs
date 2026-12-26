@@ -14,7 +14,7 @@ export const MAX_RECORDS = 30
 export const MAX_AUDIT_LINES = 4000
 const SKIP_CODES = new Set([
   'empty-transcript', 'turn-incomplete', 'range-unavailable', 'checkpoint-unverified',
-  'over-budget', 'entry-limit', 'already-checked',
+  'over-budget', 'entry-limit', 'already-checked', 'background-unavailable',
   'chunk-limit', 'chunk-size-too-small',
 ])
 

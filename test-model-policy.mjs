@@ -70,7 +70,12 @@ test('volatile Host config preserves legacy options and round-trips a complete m
   assert.equal(defaults.fallbackToSession.get(), true)
   const record = { model: fixed, reasoningEffort: 'medium', fallbackToSession: false, lastModel: 'sample' }
   const saved = Config({ ...record, maxEntries: 3 })
-  assert.equal(saved.maxEntries, 3)
+  assert.equal(saved.maxEntries.get(), 3)
+  assert.equal(modelPlan(Config({modelTimeoutMs: 4567}), sessionModel).timeoutMs, 4567)
+  assert.equal(defaults.dryRun.get(), false)
+  assert.equal(defaults.autoMaintain.get(), true)
+  assert.equal(defaults.hotLimit.get(), 48)
+  assert.equal(defaults.isolateDays.get(), 180)
   const plain = Object.fromEntries(Object.keys(record).map(key => {
     assert.equal(Config.dict[key].meta.volatile, true)
     return [key, saved[key].get()]

@@ -12,6 +12,13 @@ from audit_memory import topic_index_health
 
 
 class TestIndex(unittest.TestCase):
+    def test_install_notice_tracks_the_release(self):
+        root = Path(__file__).parent
+        pkg = json.loads((root / 'package.json').read_text(encoding='utf-8'))
+        notice = (root / 'skills/agent-auto-memory/scripts/install_notice.py').read_text(encoding='utf-8')
+        if '-' not in pkg['version']:
+            self.assertIn('github:flyibeat/dsh-agent-auto-memory#v' + pkg['version'] + '"', notice)
+
     def test_formats(self):
         text = '\n'.join(['## 主题索引', '| A | topics/A.md | key |',
                           '- **旧** → `topics/B.md`（key）', '- `topics/C.md` — key',

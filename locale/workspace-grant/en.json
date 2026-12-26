@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace access",
+    "description": "Grants file tools write access to the owning project root for this session. Does not set the execution mode or grant subagents memory access."
+  }
+}

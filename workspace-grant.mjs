@@ -66,11 +66,11 @@ export function apply(ctx, config = {}) {
     ? config.extraRoots.filter((item) => typeof item === 'string' && item.trim()).map((item) => path.resolve(item.trim()))
     : []
   const allowBroadRoots = config.allowBroadRoots === true
-  const audit = config.audit !== false
+  const auditEnabled = () => (typeof config.audit?.get === 'function' ? config.audit.get() : config.audit) !== false
   const granted = new WeakMap()
 
   const note = (line) => {
-    if (audit) auditLine(line)
+    if (auditEnabled()) auditLine(line)
     try { ctx.logger?.debug?.('[' + name + '] ' + line) } catch {}
   }
 

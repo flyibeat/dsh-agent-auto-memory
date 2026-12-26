@@ -7,6 +7,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { z } from 'zod';
 import { isMainMemorySession } from './memory-scope.mjs';
+import { deliveryMode, receiptEnabled } from './settings-state.mjs';
 import { auditEvent, backgroundRunner, peekReceipts, takeReceipts } from './background.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -241,7 +242,7 @@ export function checkpointOptions(config = {}) {
     interval: Number.isInteger(config.minUserTurns) && config.minUserTurns > 0
       ? Math.min(config.minUserTurns, 100) : 3,
     detectSuspicious: config.detectSuspicious !== false,
-    delivery: config.delivery === 'background' ? 'background' : 'inline',
+    delivery: deliveryMode(config),
     triggers: triggerPattern(config.triggerWords),
   };
 }
@@ -432,22 +433,24 @@ export async function applyCheckpoint(ctx, config = {}) {
       if (!kind || state.turn !== turn) return;
       reminded.add(key);
       while (reminded.size > maxRemembered) reminded.delete(reminded.values().next().value);
-      if (options.delivery === 'background') {
-        const runner = backgroundRunner();
-        if (!runner) {
-          // Background component absent: fall back to the inline reminder below.
-        } else {
+      // Read at dispatch, not plugin startup: the selector is a volatile host setting.
+      if (deliveryMode(config) === 'background') {
         const last = scheduledTurns.get(agent.session.id);
         const urgent = kind === 'explicit' || kind === 'failed' || kind === 'suspicious';
         if (!urgent && last != null && turn - last < options.interval) return;
+        const runner = backgroundRunner();
         const model = agent.model && typeof agent.model.current === 'function' ? agent.model.current() : undefined;
-        const scheduled = runner.schedule({ session: agent.session, turn, kind, cwd: agent.session && agent.session.header && agent.session.header.cwd, model });
+        const scheduled = runner?.schedule({ session: agent.session, turn, kind, cwd: agent.session.header?.cwd, model,
+          notify: () => receiptEnabled(config) });
         if (scheduled) {
           scheduledTurns.set(agent.session.id, turn);
           markPrompted(kind, options.mode, auditHistoryLimit);
+        } else {
+          // A missing worker must never turn a background request into a chat instruction.
+          auditEvent({ event: 'finished', sessionId: agent.session.id, turn, kind, outcome: 'skipped',
+            reasonCode: 'background-unavailable', actions: [], receipt: false });
         }
         return;
-        }
       }
       const text = kind === 'suspicious' ? (config.suspiciousReason || SUSPICIOUS_REASON)
         : kind === 'failed' ? '记忆沉淀检查：本轮专用记忆工具写入失败，不能当作已沉淀。先核对失败目标与 revision；能安全重试则重试，不能则明确说明未写入，不绕过权限或换通道。'
@@ -474,7 +477,10 @@ export async function applyCheckpoint(ctx, config = {}) {
     }
     if (!event || event.type !== 'turn/start') return;
     // Nothing queued means nothing to deliver: stay silent instead of auditing a skip.
-    if (!peekReceipts(session.id).length) return;
+    if (!isMainMemorySession(session) || !peekReceipts(session.id).length) return;
+    // A persisted notice from an earlier mode must not be injected after opting out.
+    const canNotify = () => receiptEnabled(config) && backgroundRunner()?.options.receipt !== 'none';
+    if (!canNotify()) { takeReceipts(session.id); return; }
     const agent = agentHandles.get(session.id);
     if (!agent) { auditEvent({ event: 'receipt-skip', reason: 'no-agent', sessionId: session.id }); return }
     if (typeof agent.inject !== 'function') { auditEvent({ event: 'receipt-skip', reason: 'no-inject', sessionId: session.id }); return }
@@ -484,7 +490,7 @@ export async function applyCheckpoint(ctx, config = {}) {
       const live = agentHandles.get(session.id);
       if (!live || typeof live.inject !== 'function') return;
       const receipts = takeReceipts(session.id);
-      if (!receipts.length) return;
+      if (!receipts.length || !canNotify()) return;
       const shown = receipts.slice(0, 6).map((r) => r.path + '（' + (r.operation === 'create' ? '新建' : '更新') + '，' + r.bytes + ' 字节）').join('；');
       const more = receipts.length > 6 ? '等 ' + receipts.length + ' 个文件' : '';
       const text = '后台自动记忆已在上一轮结束时写入：' + shown + more + '。请在本轮回答开头用一句话告知用户（形如「已后台记入：…」），不要展开记忆正文，也不要重复写入这些内容。';

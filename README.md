@@ -5,9 +5,28 @@ DeepSeek Harness（DSH）的自动记忆基础设施插件，配套使用本仓�
 ## 分工
 
 - **Skill：agent-auto-memory** —— 告诉 Agent 什么值得记、跨项目/项目级怎么分流、怎样判重、维护索引与控制预算。
-- **插件：dsh-agent-auto-memory** —— 提供程序层能力：轮末漏写提醒 + 最小权限共享记忆写入 + 所属项目的项目级记忆写入。
+- **插件：dsh-agent-auto-memory** —— 判断何时需要检查，按所选方式处理，并提供带版本保护的共享与项目记忆写入。
 
-插件不总结对话，也不自行决定记什么；内容决策始终由 Agent 按 Skill 执行。
+## 选择轮末记忆总结方式
+
+在 **插件 → Agent 自动记忆 → 轮末记忆总结 → 执行方式** 选择。也可从「轮末检查」组件打开同一设置。自动保存，下次检查生效；无需手改配置。
+
+- **后台执行（默认）**：回复结束后单独调用提取模型，可能产生费用。不会往主聊天插入检查指令。写入结果可在会话侧栏「记忆写入」查看。
+- **主会话执行（插入检查指令）**：保留前端注入方式。需要检查时，主会话会收到「记忆沉淀检查」提示并处理。
+
+**升级到 1.8**：未指定执行方式的设备将使用后台执行，明确设置过的选择不变。后台写入后的下一轮通知单独控制，默认关闭，已明确开启的设置保留。后台组件不可用时，后台检查暂停并提示原因，不会改在聊天里插入检查指令。
+
+### 还有哪些设置？
+
+| 位置 | 可调整的功能 |
+|---|---|
+| 检查条件与频率 | 按工作变化、工作变化或关键词、仅处理写入异常；常规间隔、触发词、检测命令直写 |
+| 后台提取与用量限制 | 仅预演、超时、单块长度、每次块数与每块条数。预演仍可能收费，不写记忆、不推进检查进度。 |
+| 记忆整理与索引 | 自动整理、根索引常驻主题数、冷主题隔离天数（0 关闭）。预演时不整理。 |
+| 记录与诊断 | 检查标记历史、去重上限、工作区授权日志 |
+| 记忆提取模型 | 模型、思考强度和失败时回退到会话模型；仅后台使用 |
+
+选择项更改后自动保存；数字和触发词编辑完点击「保存」，或点「恢复默认」。切换检查策略与自定义触发词可能重新载入检查组件。组件启停仍由宿主组件列表控制。路径、目录白名单、放宽根目录授权及自定义提示词等部署策略不通过此页修改。
 
 ## 目录用途
 
@@ -53,7 +72,7 @@ Bundle 安装六个 Cordis 插件行，可在插件管理器分别启停：
 | 行 ID | 能力 | 默认 |
 |---|---|---|
 | `agent-auto-memory-root` | 包的聚合入口，让整个 bundle 有一个稳定的根行可启停；自身不注册能力 | 开 |
-| `agent-auto-memory-checkpoint` | 在 `agent/turn-stopping` 仅主会话按用户轮次间隔检查是否可能漏写记忆，或是否用命令通道直写了记忆文件，必要时 steer 提醒 | 开 |
+| `agent-auto-memory-checkpoint` | 在 `agent/turn-stopping` 仅主会话按用户轮次间隔检查是否可能漏写记忆，或是否用命令通道直写了记忆文件，按所选方式调度后台或在主会话插入提示 | 开 |
 | `agent-auto-memory-writer` | 注册 `write_shared_memory` 与 `write_shared_memory_pair`，只写共享 Agent 记忆根 | 开 |
 | `agent-auto-memory-project-writer` | 注册 `write_project_memory`，写会话所属项目的 `AGENTS.md` 与 `.agents/topics/` | 开 |
 | `agent-auto-memory-background` | 轮末之后独立跑后台写盘（不占交付路径），并注册会话面板的「记忆写入」投影 `agentAutoMemoryWrites`（附自建路由作回退） | 开 |
@@ -175,9 +194,9 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 
 | 组件 | 配置项 | 说明 |
 |---|---|---|
-| checkpoint | `delivery` | `inline`（**默认**，在提醒轮里直接写）／`background`（轮末之后独立跑，需 background 行在位；不在位时自动退回 inline） |
-| checkpoint | `receipt` | 后台写入后，下一轮开头由模型用一句话告知写了哪些文件 |
-| background | `receipt` | `next-turn`（默认）／`none` |
+| checkpoint | `delivery` | `background`（默认，后台提取）／`inline`（在主会话插入检查指令）。后台未运行时不自动改成前台。 |
+| checkpoint | `receipt` | `false`（默认）。仅在后台模式显式打开后，下一轮开头通知写入结果。 |
+| background | `receipt` | 兼容旧配置：`none` 禁止下一轮通知，`next-turn` 仍须上方通知选项开启。 |
 | background | `promptPath` | 抽取提示词路径，默认 `$DSH_HOME/skills/agent-auto-memory/references/background-extract-prompt.md` |
 | background | `model` | `{ provider, model }` 固定抽取模型；不填走当前会话模型 |
 | background | `reasoningEffort` | 由宿主目录提供的档位 ID，默认留空；跟随会话时仅对支持该档位的模型生效 |
@@ -190,7 +209,7 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 
 **记忆文件超限**：读取共享根 `mem-budget` 真源，按 UTF-8 字节和长文条目数校验。后台追加将超限时立即整理；专用工具按所提交内容原样写入，轮末只检查这次涉及的文件及其根。常规后台检查还会检查共享根、本项目根并轮查其索引登记的主题（每根每轮最多 12 个）。只合并逐字相同的块，或把完整条目移入带索引的续卷；根文件只从「已沉淀的记忆」内允许移动的三级段落或明确以 `[可下沉]` 结尾的二级标题下沉。归档不调用模型，不动保护层、预算行或未确认可安全搬迁的规则。无法完整拆分的单块、歧义文档或索引容纳不下时留原文并提醒，不强制删减。原文件、续卷和索引一起提交，每个改动的目标保留紧邻上一版。
 
-**回执**：写盘成功后主题动作会排进回执队列（随主题更新的根索引仅计入文件明细，不算另一条记忆）（落盘 `$DSH_HOME/logs/agent-auto-memory-receipts.json`，24 小时过期），下一次 `turn/start` 时以一条 user 消息注入，让模型在回答开头一句话告知。两个已知边界：投递必须发生在 `turn/start` 那次 append **返回之后**（append 边界内注入会被拒、异常被吞而回执已从队列删除）；插件升级后的第一个 `turn/start` 句柄尚未登记，会记一条 `receipt-skip no-agent` 并保留队列，晚一轮再投，不会丢。
+**下一轮通知（回执）**：仅在明确开启时，后台写入成功的主题动作才排进回执队列（随主题更新的根索引仅计入文件明细，不算另一条记忆）（落盘 `$DSH_HOME/logs/agent-auto-memory-receipts.json`，24 小时过期），下一次 `turn/start` 时以一条 user 消息注入，让模型在回答开头一句话告知。两个已知边界：投递必须发生在 `turn/start` 那次 append **返回之后**（append 边界内注入会被拒、异常被吞而回执已从队列删除）；插件升级后的第一个 `turn/start` 句柄尚未登记，会记一条 `receipt-skip no-agent` 并保留队列，晚一轮再投，不会丢。
 
 **会话面板**：「记忆写入」从 `agentAutoMemoryWrites` 读取本会话最近三条。**插件详情页**走已鉴权的本机路由，可逐页查看各会话的记录及其文件清单。插件详情页不承诺反代兼容，旧测试行只在读取端过滤，原审计不改。
 
@@ -200,7 +219,7 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
 
 **怎么验证**（不用截图）：审计文件 `$DSH_HOME/logs/agent-auto-memory-background.jsonl` 里
 
-- `scheduled` 只证明调度。真写以 `finished.actions[]` 里有成功落盘的文件为证，`revision` 可与磁盘逐文件对账；回执关闭时不会有 `receipt-queued`。
+- `inline-write` 代表主会话直接用了记忆写入工具，不代表当前执行方式。`scheduled` 只证明后台已调度。真写以 `finished.actions[]` 里有成功落盘的文件为证，`revision` 可与磁盘逐文件对账；回执关闭时不会有 `receipt-queued`。
 - `chunk-checked` 是可续查进度，完整范围完成看 `finished.checkedThrough`；`pending` 表示还有未查材料。
 - `finished.preferredModel` 是首选路由，`model` 是最近成功给出判断的路由，`modelAttempts` 逐块记录请求顺序、档位、成功与失败分类；`modelFallback` 和 `modelFallbackReason` 标明模型回退及原因。原 `fallback` 只表示使用内置提示词。
 - `memory-maintenance` 单列整理结果；`optimized` 带前后字节及实际文件动作，`maintenance-blocked` 不等于检查或写入成功。
@@ -226,7 +245,7 @@ marker 必须是物理文件/目录，符号链接与 junction 不算项目标�
     detectSuspicious: true   # 关掉则只保留「干了活但没写记忆」的常规提醒
 ```
 
-默认提醒语的判据是**本轮是否产生了值得沉淀的内容**（通用习惯、可复用做法、踩过的坑、被纠正的判断、
+主会话执行时，默认提醒语的判据是**本轮是否产生了值得沉淀的内容**（通用习惯、可复用做法、踩过的坑、被纠正的判断、
 用户说「记住」、被推翻的旧事实），没有就回「本轮无新记忆」。它**不写死技能名**，只按 description
 指代「自动记忆 / 记忆沉淀 / 记忆分流」类技能——技能改名不影响对应关系；并顺带给出工具判据
 （共享根 → `write_shared_memory`，项目根 → `write_project_memory`，都零提权；禁止直写与提权）。
@@ -268,39 +287,15 @@ plugin_manager install_bundle <本地目录、tgz、npm spec 或 GitHub spec>
 
 ### 装的是哪个版本：tag 会被钉成 commit
 
-推荐按 tag 安装：
+按正式标签安装，例如：
 
 ```text
-plugin_manager install_bundle github:flyibeat/dsh-agent-auto-memory#v1.6.11
+plugin_manager install_bundle github:flyibeat/dsh-agent-auto-memory#v1.8.0
 ```
 
-pnpm 会把 `#v1.6.11` 解析成该 tag 指向的具体 commit，并把它写进 profile 的 `pnpm-lock.yaml`：
+安装后确认具体标签、锁定提交、插件版本以及六个组件的运行状态。按标签安装不会自动跟随主分支；升级时向宿主插件管理器指定目标标签，按实际应用结果决定是否重载。原先显式设置的模式和通知选项均保留。
 
-```yaml
-dsh-agent-auto-memory:
-  specifier: github:flyibeat/dsh-agent-auto-memory#v1.6.11
-  version: https://codeload.github.com/flyibeat/dsh-agent-auto-memory/tar.gz/<commit>
-```
-
-**装完就钉死在这个 commit**：仓库后续怎么提交、怎么发版，本机都不会自动跟随；`pnpm install` 也只会还原同一个 commit。
-
-### 升级：只能显式做，没有一键更新
-
-插件管理器里的「更新」只对两种安装源开放：npm 注册表包，或**钉到 40 位完整 commit** 的 Git spec。按 tag 装进来的包两个条件都不满足，因此：
-
-- 插件详情页**不会出现版本区块**，也没有「检查更新」按钮；
-- 不能靠再点一次「安装」升级——HMR 下同名依赖已存在时会直接报 `already-installed`；
-- 想升级就显式改依赖并重装：
-
-```powershell
-# 方式一：走 dsh CLI（内部转给 pnpm）
-dsh plugin --profile <profile> add github:flyibeat/dsh-agent-auto-memory#v1.6.11
-
-# 方式二：改 profile 的 package.json 依赖后重装
-pnpm install
-```
-
-改完用插件管理器重载对应行，并在新会话里确认六行 active。**升级不会动你的记忆文件**：共享根与项目根都在 profile 之外。
+在设置页核对执行方式。确认后台是否真正写入时，区分调度记录、完成记录与写入动作；修改执行方式不会取消已经开始的检查。
 
 ### 兼容性：只有 `engines.dsh` 说了算
 

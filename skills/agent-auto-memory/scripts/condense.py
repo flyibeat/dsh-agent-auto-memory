@@ -15,10 +15,14 @@
   ...
 ]
 match 用「节标题（去掉 ## 后的那行）包含该子串」判定，必须唯一命中，否则报错退出。
+
+安全闸（与插件 movableRootBlocks 对齐）：只有标题以 [可下沉] 结尾的节才允许搬走；
+标题含 固定/勿删/用户偏好/用户明确要求/保护层，或正文含 <!-- / mem-budget 的节一律拒绝，
+计划点到受保护节时报错退出，不动任何文件。
 """
 import argparse, io, json, os, re, sys
 from _atomic_io import atomic_write_text, backup_previous, file_revision, memory_lock
-from _toolenv import budget_source, ensure_scratch
+from _toolenv import budget_source, ensure_scratch, agents_home
 
 for _s in (sys.stdout, sys.stderr):
     try:
@@ -33,6 +37,41 @@ POINTER_FMT = '- **{title}** → `{rel}`（{keywords}）'
 def read(p):
     with io.open(p, 'r', encoding='utf-8') as f:
         return f.read()
+
+
+def index_prefix(topics_dir):
+    """按作用域推导索引行该写的相对路径前缀。
+
+    插件判定（memory-maintenance.mjs 的 prefixFor）：
+      共享作用域 = topics/         （相对 $DSH_AGENTS_HOME）
+      项目作用域 = .agents/topics/ （相对项目根）
+    不能一律取目录名，否则项目层写成 topics/，指针在项目根里不被识别、主题悬空。
+    """
+    target = os.path.abspath(topics_dir)
+    try:
+        shared = os.path.join(os.path.abspath(agents_home()), "topics")
+    except Exception:
+        shared = None
+    if shared and os.path.normcase(target) == os.path.normcase(shared):
+        return 'topics/'
+    return '.agents/topics/'
+
+
+PROTECTED_TITLE = re.compile(r'固定|勿删|用户偏好|用户明确要求|保护层')
+PROTECTED_BODY = re.compile(r'<!--|mem-budget')
+SINK_MARK = '[可下沉]'
+SINK_HEADING = '已沉淀的记忆'
+
+
+def is_sinkable(title, block):
+    """与插件 movableRootBlocks 对齐：只有显式授权的节才允许下沉。"""
+    if PROTECTED_TITLE.search(title):
+        return False, '标题含保护词'
+    if PROTECTED_BODY.search(block):
+        return False, '正文含 <!-- 或 mem-budget'
+    if title.rstrip().endswith(SINK_MARK):
+        return True, '显式 [可下沉]'
+    return False, '未标注 [可下沉]'
 
 
 def split_sections(text):
@@ -86,6 +125,10 @@ def main():
             errors.append('match=%r 命中 %d 节（需恰好 1 节）' % (item['match'], len(hits)))
             continue
         title, block = hits[0]
+        ok, why = is_sinkable(title, block)
+        if not ok:
+            errors.append("match=%r 指向受保护小节（%s）：%s" % (item['match'], why, title[:40]))
+            continue
         moves.append({'title': title, 'block': block,
                       'target': item['target'],
                       'pointer': item.get('pointer') or title,
@@ -157,7 +200,7 @@ def main():
             tw = m['target'][:-3]
             out.append(POINTER_FMT.format(
                 title=m['pointer'],
-                rel='%s/%s' % (os.path.basename(args.topics_dir.rstrip('\\/')), m['target']),
+                rel='%s%s' % (index_prefix(args.topics_dir), m['target']),
                 keywords=m['keywords'] or tw))
         else:
             out.append(block)

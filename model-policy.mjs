@@ -10,6 +10,7 @@ function route(value) {
 
 export function modelPlan(config, current) {
   const session = route(current)
+  const timeout = setting(config.modelTimeoutMs)
   const fixed = route(setting(config.model))
   const effort = setting(config.reasoningEffort)
   const distinct = fixed && session && (fixed.provider !== session.provider || fixed.model !== session.model)
@@ -17,7 +18,7 @@ export function modelPlan(config, current) {
     preferred: fixed || session, session, fixed: !!fixed,
     allowFallback: !!distinct && setting(config.fallbackToSession) !== false,
     effort: typeof effort === 'string' && effort.trim() ? effort.trim() : undefined,
-    timeoutMs: Number.isSafeInteger(config.modelTimeoutMs) && config.modelTimeoutMs > 0 ? config.modelTimeoutMs : 90000,
+    timeoutMs: Number.isSafeInteger(timeout) && timeout > 0 ? timeout : 90000,
   }
 }
 

@@ -23,7 +23,9 @@ hooks.json 的 Stop 属旧兼容桥路线。没有读取它的协议组件时，
 
 轮末插件只负责发现“可能漏写”，不能决定什么值得写。配套 1.4.0 起，检查和三个 writer 仅接受主会话；DSH 使用 `session.header.origin` 判断子会话，不能仅看 `parentSession`。普通分叉主会话不继承父会话倒计时，恢复原会话从宿主投影重建进度；宿主须提供 `sessionProjections`，无此能力不静默退回每轮检查。
 
-## 后台投递（delivery=background）
+## 轮末执行方式
+
+配套插件从 1.8.0 起，在「插件 → Agent 自动记忆 → 轮末记忆总结 → 执行方式」选择。新装和升级后，未指定 `delivery` 时默认 `background`；已有明确选择不改。后台提取会单独调用模型，可能收费。保持「轮末检查」和「后台提取与写入」启用；后台缺失时只记录未执行，不在聊天中补发指令。选择 `inline` 才会把检查指令插入主会话。1.7.0 没有此选择器，未指定时默认 `inline`。`inline-write` 只说明主会话直接写过文件，不能据此判定轮末执行方式。
 
 checkpoint 在 `agent/turn-stopping` 只调度，background 在已提交的轮末之后独立读转录、调用模型并按结果写盘，不占回复交付路径。`scheduled` 只证明调度；`finished.actions[]` 列出实际写入，按文件回算 SHA-256 与 `revision` 对账。`receipt-queued` 仅在启用回执且有成功写入时出现，不是验收必经项。仅见 `loaded` 或插件卡片不能证明写入。
 
@@ -31,7 +33,7 @@ checkpoint 在 `agent/turn-stopping` 只调度，background 在已提交的轮�
 
 `memory-maintenance` 单列无损预算整理：`optimized` 须核对文件动作、修订和整理前后预算；`maintenance-blocked` 表示不满足无损处理条件，不等于写入失败或完成检查。
 
-**回执**：写盘成功后把本次动作排进回执队列（落盘 `logs/agent-auto-memory-receipts.json`，24 小时 TTL），下一轮 `turn/start` 时以一条 user 消息注入，让模型在回答开头一句话告知。两个已知坑：① 必须在 `turn/start` 那次 append **返回之后**投递（`setImmediate`），在 append 边界内调 `agent.inject()` 会触发重入被拒、异常被吞而回执已从队列删除；② agent 句柄要在 `agent/created` 就登记，只在 `turn-stopping` 登记会让上一进程排队的回执在本进程第一个 turn 被判 `no-agent` 丢弃。空队列时不要写 `receipt-skip`，否则真正的丢失会被淹没。
+**下一轮通知**：默认关闭。仅明确启用时，写盘成功后把本次动作排进回执队列（落盘 `logs/agent-auto-memory-receipts.json`，24 小时 TTL），下一轮 `turn/start` 时以一条 user 消息注入，让模型在回答开头一句话告知。两个已知坑：① 必须在 `turn/start` 那次 append **返回之后**投递（`setImmediate`），在 append 边界内调 `agent.inject()` 会触发重入被拒、异常被吞而回执已从队列删除；② agent 句柄要在 `agent/created` 就登记，只在 `turn-stopping` 登记会让上一进程排队的回执在本进程第一个 turn 被判 `no-agent` 丢弃。空队列时不要写 `receipt-skip`，否则真正的丢失会被淹没。
 
 **会话面板**：DSH 配套插件优先通过 `agentAutoMemoryWrites` 宿主投影显示本会话最近三条。`projection-registered` 只证明数据源注册，实际渲染到已登录页面核对。`/plugins/dsh-agent-auto-memory/writes` 仍须鉴权，供插件详情历史及无投影宿主回退；`panel-fetch` 只说明客户端用了回退请求，不是投影渲染判据。遇到 `401` 不放宽鉴权，也不把它判成写盘失败。
 

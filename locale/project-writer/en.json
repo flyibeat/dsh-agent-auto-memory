@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Project memory writer",
-    "description": "Only main sessions may write the owning project memory; subagents are rejected. Revision checks, backups, and atomic replacement are preserved."
+    "description": "Lets main sessions write project rules and specialized notes. Checks the owning project and file revision."
   }
 }

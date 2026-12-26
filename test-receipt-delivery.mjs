@@ -15,6 +15,7 @@ fs.mkdirSync(process.env.DSH_AGENTS_HOME, { recursive: true })
 
 // 上一个进程留下的回执：新进程第一次 turn/start 就该投递，不等任何一轮结束。
 fs.writeFileSync(path.join(process.env.DSH_HOME, 'logs', 'agent-auto-memory-receipts.json'), JSON.stringify({
+  s2: [{ path: 'topics/old.md', operation: 'update', bytes: 123, at: Date.now() }],
   s1: [{ path: '.agents/topics/dsh-记忆机制.md', operation: 'update', bytes: 3035, at: Date.now() }],
 }), 'utf8')
 
@@ -26,7 +27,8 @@ const ctx = {
   on(name, fn) { handlers[name] = fn },
   logger: { warn() {}, info() {} },
 }
-await applyCheckpoint(ctx, { auditHistoryLimit: 0 })
+let notify = true
+await applyCheckpoint(ctx, { auditHistoryLimit: 0, receipt: { get: () => notify } })
 
 const injected = []
 const agent = {
@@ -67,4 +69,11 @@ assert.ok(log.some((row) => row.event === 'receipt-injected' && row.count === 1)
 // 否则每轮 turn/start 都会刷一条无意义告警，把真正的丢失埋掉。
 assert.equal(log.filter((row) => row.event === 'receipt-skip').length, 0, 'no skip audit for an empty queue')
 
+// A queued notification is not permission to inject after a live opt-out.
+const s2 = { id: 's2', header: {} }
+handlers['agent/created']({ agent: { ...agent, session: s2 } })
+handlers['session/event'](s2, { type:'turn/start' })
+notify = false
+await new Promise(resolve => setImmediate(resolve))
+assert.equal(injected.length, 1)
 console.log('receipt delivery tests passed')

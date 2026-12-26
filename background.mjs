@@ -27,8 +27,6 @@ export function backgroundRunner() { return activeRunner }
 const NS = 'agent-auto-memory-background'
 const BUILD = 'bg-model-fallback-v1'
 
-import { receiptEnabled } from './settings-state.mjs'
-
 const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000
 const RECEIPT_MAX_PER_SESSION = 12
 const RECEIPT_MAX_SESSIONS = 32
@@ -434,21 +432,29 @@ async function applyEntry(plan, job, options, scopes) {
   return writeBudgetedEntry({ ...destination, plan, when: job.when, dryRun: options.dryRun, autoMaintain: options.autoMaintain, hotLimit: options.hotLimit, isolateDays: options.isolateDays })
 }
 
-export function createBackgroundRunner(ctx, config = {}) {
-  const options = {
+// Snapshot mutable settings per job, before any asynchronous extraction starts.
+// A UI edit must not turn an in-flight dry run into a real write.
+export function backgroundOptions(config = {}) {
+  const chars = setting(config.maxTranscriptChars)
+  const entries = setting(config.maxEntries)
+  const chunks = setting(config.maxChunksPerCheck)
+  return {
     enabled: config.enabled !== false,
-    delivery: config.delivery === 'inline' ? 'inline' : 'background',
-    receipt: config.receipt === 'none' ? 'none' : 'next-turn',
+    delivery: setting(config.delivery) === 'inline' ? 'inline' : 'background',
+    receipt: setting(config.receipt) === 'none' ? 'none' : 'next-turn',
     promptPath: typeof config.promptPath === 'string' && config.promptPath.trim()
       ? path.resolve(config.promptPath.trim())
       : path.join(dshHome(), 'skills', 'agent-auto-memory', 'references', 'background-extract-prompt.md'),
-    maxChars: Number.isSafeInteger(config.maxTranscriptChars) && config.maxTranscriptChars > 0 ? config.maxTranscriptChars : DEFAULT_MAX_CHARS,
-    maxEntries: Number.isInteger(config.maxEntries) && config.maxEntries > 0 ? Math.min(config.maxEntries, 8) : DEFAULT_MAX_ENTRIES,
-    maxChunks: Number.isSafeInteger(config.maxChunksPerCheck) && config.maxChunksPerCheck > 0 ? Math.min(config.maxChunksPerCheck, 8) : DEFAULT_MAX_CHUNKS,
-    dryRun: config.dryRun === true,
-    autoMaintain: config.autoMaintain !== false,
+    maxChars: Number.isSafeInteger(chars) && chars > 0 ? chars : DEFAULT_MAX_CHARS,
+    maxEntries: Number.isInteger(entries) && entries > 0 ? Math.min(entries, 8) : DEFAULT_MAX_ENTRIES,
+    maxChunks: Number.isSafeInteger(chunks) && chunks > 0 ? Math.min(chunks, 8) : DEFAULT_MAX_CHUNKS,
+    dryRun: setting(config.dryRun) === true,
+    autoMaintain: setting(config.autoMaintain) !== false,
     hotLimit: setting(config.hotLimit), isolateDays: setting(config.isolateDays),
   }
+}
+
+export function createBackgroundRunner(ctx, config = {}) {
   const pending = new Map()
   const inFlight = new Map()
   const readTracker = createReadTracker()
@@ -457,16 +463,18 @@ export function createBackgroundRunner(ctx, config = {}) {
 
   function keyOf(sessionId, turn) { return sessionId + '#' + turn }
 
-  function schedule({ session, turn, kind, cwd, model }) {
+  function schedule({ session, turn, kind, cwd, model, notify }) {
+    const options = backgroundOptions(config)
     if (!options.enabled || options.delivery !== 'background') return false
     if (!isMainMemorySession(session)) return false
     const plan = modelPlan(config, model)
-    pending.set(keyOf(session.id, turn), { session, turn, kind, cwd, plan, when: new Date().toISOString().slice(0, 10) })
+    pending.set(keyOf(session.id, turn), { session, turn, kind, cwd, plan, notify, options, when: new Date().toISOString().slice(0, 10) })
     audit({ event: 'scheduled', sessionId: session.id, turn, kind })
     return true
   }
 
   async function collectDecision(job, transcript, isChunk, report) {
+    const { options } = job
     const prompts = await readTextIfPresent(options.promptPath)
     const promptBody = prompts && prompts.length ? prompts : FALLBACK_PROMPT
     const promptHash = createHash('sha256').update(promptBody, 'utf8').digest('hex').slice(0, 16)
@@ -523,6 +531,7 @@ export function createBackgroundRunner(ctx, config = {}) {
   }
 
   async function maintain(scopes, job, touched = []) {
+    const { options } = job
     const destinations = new Map()
     const getKey = row => JSON.stringify([row.scope, row.root])
     const sharedRoot = agentsHome(), protectedRoot = dshHome()
@@ -558,6 +567,7 @@ export function createBackgroundRunner(ctx, config = {}) {
   }
 
   async function runJob(job, end, touched) {
+    const { options } = job
     const started = Date.now()
     const report = { event: 'finished', sessionId: job.session.id, turn: job.turn, kind: job.kind, actions: [], errors: [] }
     let queue
@@ -625,7 +635,7 @@ export function createBackgroundRunner(ctx, config = {}) {
       if (report.recovered && !report.errors.length && ['no-new','unchanged','skipped'].includes(report.outcome)) {
         report.outcome = report.actions.some(isWrittenAction) ? 'written' : 'unchanged'
       }
-      const deliveryOn = options.receipt !== 'none' && receiptEnabled()
+      const deliveryOn = options.receipt !== 'none' && job.notify?.() === true
       const written = report.actions.filter(isWrittenAction)
       if (written.length && deliveryOn) {
         // An index refresh is a file action, not a second remembered fact.
@@ -646,6 +656,7 @@ export function createBackgroundRunner(ctx, config = {}) {
     const turn = event.data?.turn
     const key = keyOf(session.id, turn)
     const job = pending.get(key)
+    const options = job?.options ?? backgroundOptions(config)
     const touched = takeMemoryWrites(session.id, turn)
     if (readTracker.has(session)) touched.push(...readTracker.take(session,jobScopes(session.header.cwd)))
     const maintainOnly = options.enabled && options.autoMaintain && !options.dryRun && touched.length > 0 &&
@@ -654,7 +665,7 @@ export function createBackgroundRunner(ctx, config = {}) {
     pending.delete(key)
     // Jobs for different Sessions can overlap; a Session must settle its prior cursor first.
     const previous = inFlight.get(session.id) || Promise.resolve()
-    const running = previous.then(() => job ? runJob(job, event, touched) : maintain(undefined, { session, turn }, touched)).catch((error) => {
+    const running = previous.then(() => job ? runJob(job, event, touched) : maintain(undefined, { session, turn, options }, touched)).catch((error) => {
       ctx.logger?.warn?.('[' + NS + '] job finalization failed: ' + String(error))
     })
     inFlight.set(session.id, running)
@@ -668,13 +679,17 @@ export function createBackgroundRunner(ctx, config = {}) {
     for (const key of Array.from(pending.keys())) if (key.startsWith(session.id + '#')) pending.delete(key)
   })
 
-  return { schedule, options }
+  return { schedule, get options() { return backgroundOptions(config) } }
 }
 
 export function applyBackground(ctx, config = {}) {
   if (config.enabled === false) return
   const runner = createBackgroundRunner(ctx, config)
   activeRunner = runner
+  // A disposed runner no longer observes turn/end. Older disposers must not clear its replacement.
+  if (typeof ctx.effect === 'function') {
+    ctx.effect(() => () => { if (activeRunner === runner) activeRunner = null }, 'auto-memory runner')
+  }
   audit({ event: 'loaded', build: BUILD, delivery: runner.options.delivery, promptPath: runner.options.promptPath })
   ctx.logger?.info?.('[' + NS + '] loaded (delivery=' + runner.options.delivery + ', promptPath=' + runner.options.promptPath + ')')
   return runner

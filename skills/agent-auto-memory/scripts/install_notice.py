@@ -69,10 +69,10 @@ COMPANIONS = [
         "id": OWN_PLUGIN,
         "label": "本技能的 DSH 配套插件",
         "gives": "注册 write_shared_memory / write_shared_memory_pair / write_project_memory 三个零提权写记忆工具，"
-                 "加轮末提醒、按会话把项目根授权给子工作区",
+                 "支持轮末后台总结或主会话执行，并提供会话级工作区授权",
         "cost": "缺了会怎样：这些专用写入与提醒能力可能不可用；是否需审批按当前宿主和权限模式确认",
-        "how": "dsh plugin --profile {profile} add github:flyibeat/dsh-agent-auto-memory",
-        "note": "安装前核对公开仓库的当前渠道与兼容版本；是否即时生效按管理接口的应用结果确认",
+        "how": "dsh plugin --profile {profile} add github:flyibeat/dsh-agent-auto-memory#v1.8.0",
+        "note": "先确认兼容性和安装范围。默认后台总结可能单独产生模型费用；可在插件设置的「轮末记忆总结」中切换执行方式。",
     },
     {
         "id": EXTRA_PLUGIN,

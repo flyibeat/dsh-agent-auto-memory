@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Background extraction",
+    "description": "Calls the model after a reply, writes memory and provides write history. Background mode requires this component and never falls back to chat."
+  }
+}

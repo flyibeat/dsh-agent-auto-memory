@@ -85,4 +85,93 @@ const history = registered.find(([slot]) => slot.name === 'plugins.detail.sectio
 assert.equal(history[0].id, 'agent-auto-memory-writes-history')
 assert.equal(history[1]({ subject: { kind: 'bundle', pkg: { name: 'unrelated-plugin' } } }), null)
 assert.equal(typeof history[1]({ subject: { kind: 'bundle', pkg: { name: 'dsh-agent-auto-memory' } } }).t, 'function')
+// These exercise the registered component and its real save handlers, not a second UI implementation.
+const checkpointPage = registered.find(([slot]) => slot.name === 'plugins.row.config')
+assert.equal(checkpointPage[0].key, 'dsh-agent-auto-memory#agent-auto-memory-checkpoint')
+assert.equal(checkpointPage[0].inject().compact, true)
+const selection = { status: 'ready', value: { delivery: 'background', receipt: false }, revision: 8, writable: true }
+const backgroundView = { status: 'ready', value: {}, revision: 2, writable: true }
+const live = [{ moduleName: 'dsh-agent-auto-memory/checkpoint', enabled: true, fiberPhase: 'active' },
+  { moduleName: 'dsh-agent-auto-memory/background', enabled: true, fiberPhase: 'active' }]
+ctx.remote.pluginManager = { listPlugins: async () => ({ ok: true, value: live }) }
+assert.deepEqual(await binding.parts(), { check: true, worker: true })
+live[1].enabled = false
+assert.deepEqual(await binding.parts(), { check: true, worker: false })
+ctx.remote.pluginManager.listPlugins = async () => ({ ok: false })
+await assert.rejects(binding.parts(), /unavailable/)
+const saved = []
+form.getSnapshot = () => selection
+background.getSnapshot = () => backgroundView
+form.mutate = async (ops, revision) => { saved.push([ops, revision]); return revision === 8 }
+react.useSyncExternalStore = (_, get) => get()
+react.useCallback = fn => fn
+let feedback
+react.useState = initial => [initial, result => { if (result?.text) feedback = result }]
+function find(tree, name) {
+  if (!tree || typeof tree !== 'object') return
+  if (tree.t === name) return tree
+  for (const child of tree.c || []) { const match = find(child, name); if (match) return match }
+}
+function controls(status = { check: true, worker: true }) {
+  const tree = card[1](binding)
+  const mode = tree.c[0]
+  const initial = react.useState
+  react.useState = value => [value === null ? status : value, () => {}]
+  const ui = mode.t(mode.p)
+  react.useState = initial
+  return { select: find(ui, 'select'), notice: find(ui, 'input'), text: JSON.stringify(ui), tree }
+}
+const page = controls()
+assert.match(page.text, /当前生效：后台执行/)
+assert.equal(page.select.p.value, 'background')
+assert.match(page.text, /后台执行（默认）/)
+assert.match(page.text, /主会话执行（插入检查指令）/)
+assert.equal(page.notice.p.checked, false)
+assert.equal(page.select.p.disabled, false)
+const guide = page.tree.c[2]
+const legend = JSON.stringify(guide.t(guide.p))
+for (const key of ['插件入口', '后台提取与写入', '轮末检查', '共享记忆写入', '项目记忆写入', '工作区授权']) assert.ok(legend.includes(key))
+await page.select.p.onChange({ target: { value: 'inline' } })
+assert.deepEqual(saved.pop(), [[{ op: 'set', path: ['delivery'], value: 'inline' }], 8])
+assert.match(feedback.text, /已保存/)
+await page.notice.p.onChange({ target: { checked: true } })
+assert.deepEqual(saved.pop(), [[{ op: 'set', path: ['receipt'], value: true }], 8])
+assert.match(controls({ check: true, worker: false }).text, /后台未运行/)
+assert.match(controls({ check: false, worker: true }).text, /轮末检查/)
+assert.match(controls({}).text, /未能确认/)
+const advanced = page.tree.c[3]
+const controlsTree = advanced.t(advanced.p)
+assert.match(JSON.stringify(controlsTree), /检查条件与频率/)
+const strategy = find(controlsTree, 'select')
+await strategy.p.onChange({ target: { value: 'trigger-aware' } })
+assert.deepEqual(saved.pop(), [[{ op: 'set', path: ['mode'], value: 'trigger-aware' }], 8])
+const limits = controlsTree.c[1]
+const preview = find(limits, 'input')
+await preview.p.onChange({ target: { checked: true } })
+assert.deepEqual(mutations.at(-1), [[{ op: 'set', path: ['dryRun'], value: true }], 2])
+assert.match(JSON.stringify(controlsTree), /记忆整理与索引/)
+assert.match(JSON.stringify(controlsTree), /记录与诊断/)
+selection.value.delivery = 'inline'
+const inline = controls({ check: true, worker: false })
+assert.match(inline.text, /当前生效：主会话执行/)
+assert.equal(inline.notice, undefined)
+assert.equal(inline.select.p.value, 'inline')
+selection.revision = 9
+await controls().select.p.onChange({ target: { value: 'background' } })
+assert.ok(feedback.error && /未保存/.test(feedback.text), 'revision conflict is not a success')
+assert.deepEqual(saved.pop(), [[{ op: 'set', path: ['delivery'], value: 'background' }], 9])
+selection.writable = false
+assert.equal(controls().select.p.disabled, true)
+selection.status = 'loading'
+assert.equal(controls().select.p.value, '')
+selection.status = 'unavailable'
+assert.equal(controls().select.p.disabled, true)
+assert.match(controls().text, /执行方式不可用/)
+for (const id of ['', '/checkpoint', '/background', '/writer', '/project-writer', '/workspace-grant']) {
+  for (const lang of ['zh', 'en']) {
+    const { default: { meta } } = await import('dsh-agent-auto-memory' + id + '/locale/' + lang + '.json', { with: { type: 'json' } })
+    assert.ok(meta.title && meta.description)
+    if (lang === 'zh') assert.match(meta.description, /[一-龥]/)
+  }
+}
 console.log('client tests passed')

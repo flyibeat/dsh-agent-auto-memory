@@ -138,6 +138,19 @@ test('restart from the middle of one message is exact, and a changed resume even
   assert.equal(inputs.map(s => s.slice(3)).join(''), text)
 })
 
+test('changes to preview and chunk limits apply only to the next scheduled job', async t => {
+  const { runner, makeSession, user, end, finished } = fixture(t)
+  let preview = true, chars = 100
+  const r = runner({ dryRun: { get: () => preview }, maxTranscriptChars: { get: () => chars } })
+  const f = makeSession('changed-after-schedule')
+  user(f, 'first')
+  end(f, r, 1)
+  preview = false; chars = 4
+  assert.equal((await finished(f, 1)).outcome, 'dry-run')
+  user(f, 'second'); end(f, r, 2)
+  assert.equal((await finished(f, 2)).reasonCode, 'chunk-size-too-small')
+})
+
 test('dry run and impossible tiny budgets do not advance a cursor', async (t) => {
   const { inputs, runner, makeSession, user, end, finished, log } = fixture(t)
   const f = makeSession('dry')

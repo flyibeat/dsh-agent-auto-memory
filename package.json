@@ -1,7 +1,7 @@
 {
   "name": "dsh-agent-auto-memory",
-  "version": "1.7.0",
-  "description": "Main-session-only memory checkpoints with a three-user-turn interval, guarded transactional writers, and session-scoped project-root grants.",
+  "version": "1.8.0",
+  "description": "主会话自动记忆：默认后台总结，也可在主会话执行；常规检查每三个真实用户轮次最多一次，支持受保护的记忆写入与会话级工作区授权。",
   "type": "module",
   "main": "root-entry.js",
   "exports": {
@@ -17,12 +17,14 @@
     "./project-writer/locale/*.json": "./locale/project-writer/*.json",
     "./project-writer/icon": "./icon-project-writer.svg",
     "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
     "./checkpoint/locale/*.json": "./locale/checkpoint/*.json",
     "./checkpoint/icon": "./icon-checkpoint.svg",
     "./writer/locale/*.json": "./locale/writer/*.json",
     "./writer/icon": "./icon-writer.svg",
     "./workspace-grant": "./workspace-grant-entry.js",
-    "./workspace-grant/locale/*.json": "./locale/workspace-grant/*.json"
+    "./workspace-grant/locale/*.json": "./locale/workspace-grant/*.json",
+    "./background/locale/*.json": "./locale/background/*.json"
   },
   "files": [
     "index.js",

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Automatic memory checkpoint",
-    "description": "Main-session-only memory checks, normally at most once per three real user turns; explicit memory requests, closing signals, and write failures are handled promptly."
+    "title": "Turn-end check",
+    "description": "Schedules background checks or prompts the main chat. Turning this off stops automatic checks, not direct writes."
   }
 }
