@@ -290,7 +290,7 @@ plugin_manager install_bundle <本地目录、tgz、npm spec 或 GitHub spec>
 按正式标签安装，例如：
 
 ```text
-plugin_manager install_bundle github:flyibeat/dsh-agent-auto-memory#v1.8.0
+plugin_manager install_bundle github:flyibeat/dsh-agent-auto-memory#v1.8.1
 ```
 
 安装后确认具体标签、锁定提交、插件版本以及六个组件的运行状态。按标签安装不会自动跟随主分支；升级时向宿主插件管理器指定目标标签，按实际应用结果决定是否重载。原先显式设置的模式和通知选项均保留。
@@ -304,13 +304,10 @@ plugin_manager install_bundle github:flyibeat/dsh-agent-auto-memory#v1.8.0
 本包声明：
 
 ```json
-"engines": { "dsh": ">=0.2.2-rc.5 <0.4.0-0" }
+"engines": { "dsh": ">=0.2.2-rc.5 <0.4.0-0 || 0.4.0-rc.1" }
 ```
 
-两个边界值得说明，因为都反直觉：
-
-- **上界写成 `0.4.0-0` 而不是 `0.4.0`**：宿主用 `semver.satisfies(runtime, range, { includePrerelease: true })` 比较。开了 `includePrerelease` 之后，裸 `<0.4.0` 会把 `0.4.0-rc.1`、`0.4.0-alpha.1` 也算满足，`-0` 才真正把 0.4 整条线（含预发布）挡在外面。
-- **下界带 `-rc.5`**：同理，预发布参与比较，`>=0.2.2-rc.5` 才能覆盖 0.2.2 的 rc 线；写成 `^0.2.2` 在默认 semver 语义下反而不匹配任何预发布。
+保留 `0.2.2-rc.5` 起的原兼容范围，另用 `||` 精确加入 `0.4.0-rc.1`。宿主比较版本时包含预发布版（`includePrerelease: true`），因此原区间仍须以 `<0.4.0-0` 截止，不能简写为 `<0.4.0`。其他 0.4 预发布版及正式版不在本次声明内。
 
 `dsh.compatibility.dsh` 与 `engines.dsh` 写成同一个值，`test-engines.mjs` 会断言两者相等，避免文档与强制值漂移。不满足 `engines.dsh` 时，安装会被拒绝，并可用精确到 `包名@版本 + 运行时版本` 的豁免放行（有崩溃与数据丢失风险）。
 

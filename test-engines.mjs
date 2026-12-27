@@ -1,11 +1,5 @@
-/**
- * engines.dsh is the only field the Host reads to decide whether this bundle may run.
- * Without it, `unmetRequirements()` finds no requirement and admits every dsh version.
- * The Host compares with `semver.satisfies(..., { includePrerelease: true })`, which is why a
- * bare `<0.4.0` ceiling would also admit 0.4.0-rc.1: the ceiling has to be written `0.4.0-0`.
- * These checks pin the declaration, keep both documented fields on one value, and hold that
- * prerelease boundary down without depending on a semver package this bundle does not ship.
- */
+/** The Host reads engines.dsh first and compares prereleases. Keep the old interval
+ * intact; exact exceptions must not widen it to other prereleases or future releases. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -43,11 +37,13 @@ function compare(left, right) {
   return a.pre.length < b.pre.length ? -1 : 1;
 }
 
-/**
- * The range grammar this manifest is allowed to declare: whitespace-separated comparators joined by `&&`.
- * Kept deliberately small so the test needs no dependency and cannot drift into a general semver.
- */
+/** The manifest uses a bounded interval plus explicit versions, without a runtime semver dependency. */
 function satisfies(version, range) {
+  const [interval, ...exact] = range.split('||').map(part => part.trim());
+  return exact.some(value => compare(version, value) === 0) || inInterval(version, interval);
+}
+
+function inInterval(version, range) {
   return range.trim().split(/\s+/).filter(Boolean).every((part) => {
     const found = /^(>=|<=|>|<|=)?(.+)$/.exec(part);
     if (found === null) throw new Error('unsupported comparator: ' + part);
@@ -78,16 +74,16 @@ test('the running prerelease line is covered', () => {
   assert.equal(satisfies('0.2.2', declared), true);
   assert.equal(satisfies('0.2.9', declared), true);
   assert.equal(satisfies('0.3.0-rc.1', declared), true);
+  assert.equal(satisfies('0.3.0-rc.5', declared), true);
   assert.equal(satisfies('0.3.0', declared), true);
   assert.equal(satisfies('0.3.5', declared), true);
 });
 
-test('a 0.4.0 prerelease is refused', () => {
-  // Under includePrerelease a plain `<0.4.0` admits 0.4.0-rc.1; only the `-0` ceiling stops it.
-  assert.equal(satisfies('0.4.0-0', declared), false);
-  assert.equal(satisfies('0.4.0-alpha.1', declared), false);
-  assert.equal(satisfies('0.4.0-rc.1', declared), false);
-  assert.equal(satisfies('0.4.0', declared), false);
+test('only the verified 0.4.0-rc.1 is added to the previous interval', () => {
+  assert.equal(satisfies('0.4.0-rc.1', declared), true);
+  for (const version of ['0.4.0-0', '0.4.0-alpha.3', '0.4.0-rc.0', '0.4.0-rc.1.1', '0.4.0-rc.2', '0.4.0', '0.4.1']) {
+    assert.equal(satisfies(version, declared), false, version);
+  }
 });
 
 test('older lines stay out', () => {
