@@ -8,6 +8,7 @@ window.__ModuleLoader__.load({
     var h = react.createElement;
     var BUNDLE = 'dsh-agent-auto-memory';
     var SEAT = 'plugins.bundle.config';
+    var PARTS_SEAT = 'plugins.bundle.settings';
     var column = { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '6px' };
     var note = { fontSize: '12px', lineHeight: 1.5, opacity: 0.78, overflowWrap: 'anywhere' };
     var row = { display: 'flex', alignItems: 'center', gap: '8px' };
@@ -277,8 +278,9 @@ window.__ModuleLoader__.load({
     function PartsGuide({ t }) {
       const keys = { root: 'root', checkpoint: 'checkpoint', background: 'background', writer: 'writer',
         'project-writer': 'project', 'workspace-grant': 'grant' };
-      return h('details', null, h('summary', { style: { cursor: 'pointer' } }, t('details')),
-        h('div', { style: { ...column, marginTop: '8px' } }, Object.entries(keys).map(([id, key]) =>
+      return h('section', { style: { ...column, gap: '8px' }, 'aria-label': t('details') },
+        h('strong', null, t('details')),
+        h('div', { style: column }, Object.entries(keys).map(([id, key]) =>
           h('div', { key: id, style: { overflowWrap: 'anywhere' } }, t(key), ' ', h('code', { style: note }, id)))));
     }
 
@@ -361,7 +363,7 @@ window.__ModuleLoader__.load({
           grantView.status === 'ready' ? workspace.toggle('audit', true) : hint('grantOff'), hint('safe')) : null);
     }
 
-    function Card({ background, checkpoint, grant, load, chooseModel, parts, watchParts, compact, t = key => labels.zh[key] }) {
+    function Card({ background, checkpoint, grant, load, chooseModel, parts, watchParts, compact, guideInCard, t = key => labels.zh[key] }) {
       var bg = useForm(background);
       var cp = useForm(checkpoint);
       var [generation, reload] = react.useState(0);
@@ -416,7 +418,6 @@ window.__ModuleLoader__.load({
         h(ModeControl, { checkpoint, cp, bg, t, parts, watchParts, save, saving }),
         saving || feedback ? h('div', { role: feedback?.error ? 'alert' : 'status', style: feedback?.error ? { fontWeight: 600 } : note },
           saving ? t('saving') : feedback.text) : null,
-        !compact ? h(PartsGuide, { t }) : null,
         h(AdvancedSettings, { cp, bg, checkpoint, background, grant, saving, save, feedback, compact, t }),
         showModels ? h(react.Fragment, null,
           h('div', { style: column },
@@ -454,7 +455,8 @@ window.__ModuleLoader__.load({
               '指定模型不可用时回退到会话模型'),
             h('div', { style: note }, '仅在指定模型时生效。回退会把同一材料发给会话模型，使用其默认档位；每次检查最多额外请求一次，可能产生费用。')),
           h('div', { style: note }, '最近使用模型：' + (bg.status === 'loading' ? '读取中…' : bg.status !== 'ready' ? '不可用' : value.lastModel || '暂无记录'))) : null,
-        cp.value?.lastWrite ? h('div', { style: note }, '最近写入：' + cp.value.lastWrite) : null);
+        cp.value?.lastWrite ? h('div', { style: note }, '最近写入：' + cp.value.lastWrite) : null,
+        guideInCard ? h(PartsGuide, { t }) : null);
     }
 
     var PANEL_SECTION = "conversation.session.panel.section";
@@ -767,7 +769,21 @@ window.__ModuleLoader__.load({
           ], revision);
         },
       };
-      var inject = function () { return settings; };
+      // The Host renders this slot after all forms, immediately before the component switches.
+      let guideMounted = false;
+      if (typeof slots.inject === 'function') {
+        try {
+          slots.inject(PARTS_SEAT, () => {
+            const remove = slots.register({ name: PARTS_SEAT, id: 'agent-auto-memory-parts', order: 100 },
+              function BundleParts({ subject }) {
+                return subject?.kind === 'bundle' && subject.pkg?.name === BUNDLE ? h(PartsGuide, { t: translate }) : null;
+              });
+            guideMounted = true;
+            return () => { guideMounted = false; remove(); };
+          });
+        } catch { /* Older Hosts can still show the guide at the bottom of the bundle form. */ }
+      }
+      var inject = function () { return { ...settings, guideInCard: !guideMounted }; };
       var dispose;
       var done = false;
       function seatReady() {

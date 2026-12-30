@@ -8,6 +8,7 @@ const ex = spec.factory((name) => { if (name === 'react') return react; throw ne
 assert.equal(ex.name, 'agent-auto-memory-client')
 assert.deepEqual(ex.inject, ['slots', 'configForms', 'remote', 'remote.models'])
 const registered = []
+let removeGuide
 const form = { getSnapshot: () => ({ status: 'ready', value: { receipt: true } }), subscribe: () => () => {}, set: () => true }
 const catalog = { groups: [{ id: 'provider', models: [{ id: 'family/m', reasoning: { efforts: [{ id: 'high' }] } }] }] }
 // Desktop Remote methods return RemoteResult, not the bare value returned by the Host service.
@@ -18,7 +19,13 @@ const ctx = {
   slots: {
     spec: (n) => (n === 'plugins.bundle.config' ? {} : undefined),
     register: (s, c) => { registered.push([s, c]); return () => {} },
-    inject: (n, fn) => (['conversation.session.panel.section', 'plugins.detail.section'].includes(n) ? fn() : () => {}),
+    inject: (n, fn) => {
+      if (n === 'plugins.bundle.settings') {
+        removeGuide = fn()
+        return removeGuide
+      }
+      return ['conversation.session.panel.section', 'plugins.detail.section'].includes(n) ? fn() : () => {}
+    },
   },
   remote: { models: { catalog: async () => response } },
   configForms: { get: ns => ({ 'agent-auto-memory-checkpoint': form, 'agent-auto-memory-background': background })[ns] },
@@ -128,9 +135,23 @@ assert.match(page.text, /后台执行（默认）/)
 assert.match(page.text, /主会话执行（插入检查指令）/)
 assert.equal(page.notice.p.checked, false)
 assert.equal(page.select.p.disabled, false)
-const guide = page.tree.c[2]
-const legend = JSON.stringify(guide.t(guide.p))
-for (const key of ['插件入口', '后台提取与写入', '轮末检查', '共享记忆写入', '项目记忆写入', '工作区授权']) assert.ok(legend.includes(key))
+// The Host places bundle.settings after all forms, immediately before its component switches.
+const partsSlot = registered.find(([slot]) => slot.name === 'plugins.bundle.settings')
+assert.ok(partsSlot, 'component guide registered before the switches')
+const subject = { kind: 'bundle', pkg: { name: spec.id } }
+assert.equal(partsSlot[1]({ subject: { kind: 'bundle', pkg: { name: 'other' } } }), null)
+assert.equal(partsSlot[1]({ subject: { ...subject, kind: 'row' } }), null)
+const guide = partsSlot[1]({ subject })
+const legend = guide.t(guide.p)
+assert.equal(legend.t, 'section')
+assert.equal(find(legend, 'strong').c[0], '六个组件分别做什么？')
+const legendContent = JSON.stringify(legend)
+assert.doesNotMatch(legendContent, /"t":"(?:details|summary|button)"/)
+for (const key of ['插件入口', '后台提取与写入', '轮末检查', '共享记忆写入', '项目记忆写入', '工作区授权']) {
+  assert.ok(legendContent.includes(key), key)
+}
+assert.equal(find(page.tree, guide.t), undefined, 'no duplicate guide in the form')
+assert.equal(find(card[1](checkpointPage[0].inject()), guide.t), undefined, 'no guide on the compact row page')
 await page.select.p.onChange({ target: { value: 'inline' } })
 assert.deepEqual(saved.pop(), [[{ op: 'set', path: ['delivery'], value: 'inline' }], 8])
 assert.match(feedback.text, /已保存/)
@@ -139,8 +160,9 @@ assert.deepEqual(saved.pop(), [[{ op: 'set', path: ['receipt'], value: true }], 
 assert.match(controls({ check: true, worker: false }).text, /后台未运行/)
 assert.match(controls({ check: false, worker: true }).text, /轮末检查/)
 assert.match(controls({}).text, /未能确认/)
-const advanced = page.tree.c[3]
+const advanced = page.tree.c[2]
 const controlsTree = advanced.t(advanced.p)
+assert.deepEqual(controlsTree.c.map(group => group.t), Array(4).fill('details'))
 assert.match(JSON.stringify(controlsTree), /检查条件与频率/)
 const strategy = find(controlsTree, 'select')
 await strategy.p.onChange({ target: { value: 'trigger-aware' } })
@@ -151,7 +173,17 @@ await preview.p.onChange({ target: { checked: true } })
 assert.deepEqual(mutations.at(-1), [[{ op: 'set', path: ['dryRun'], value: true }], 2])
 assert.match(JSON.stringify(controlsTree), /记忆整理与索引/)
 assert.match(JSON.stringify(controlsTree), /记录与诊断/)
+// Without the Host's pre-switch slot the guide stays at the end, even after optional fields.
+removeGuide()
+selection.value.lastWrite = 'example'
+const fallback = () => card[1](card[0].inject()).c.filter(Boolean)
+const withLastWrite = fallback()
+assert.equal(withLastWrite.filter(item => item.t === guide.t).length, 1)
+assert.equal(withLastWrite.at(-1).t, guide.t)
+assert.match(JSON.stringify(withLastWrite.at(-2)), /最近写入：example/)
+assert.equal(find(card[1](checkpointPage[0].inject()), guide.t), undefined)
 selection.value.delivery = 'inline'
+assert.equal(fallback().at(-1).t, guide.t)
 const inline = controls({ check: true, worker: false })
 assert.match(inline.text, /当前生效：主会话执行/)
 assert.equal(inline.notice, undefined)

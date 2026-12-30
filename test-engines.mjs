@@ -1,5 +1,4 @@
-/** The Host reads engines.dsh first and compares prereleases. Keep the old interval
- * intact; exact exceptions must not widen it to other prereleases or future releases. */
+/** The Host checks engines.dsh with prereleases included. */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -37,13 +36,8 @@ function compare(left, right) {
   return a.pre.length < b.pre.length ? -1 : 1;
 }
 
-/** The manifest uses a bounded interval plus explicit versions, without a runtime semver dependency. */
+/** Check the bounded interval used by the manifest without adding a runtime dependency. */
 function satisfies(version, range) {
-  const [interval, ...exact] = range.split('||').map(part => part.trim());
-  return exact.some(value => compare(version, value) === 0) || inInterval(version, interval);
-}
-
-function inInterval(version, range) {
   return range.trim().split(/\s+/).filter(Boolean).every((part) => {
     const found = /^(>=|<=|>|<|=)?(.+)$/.exec(part);
     if (found === null) throw new Error('unsupported comparator: ' + part);
@@ -79,9 +73,14 @@ test('the running prerelease line is covered', () => {
   assert.equal(satisfies('0.3.5', declared), true);
 });
 
-test('only the verified 0.4.0-rc.1 is added to the previous interval', () => {
-  assert.equal(satisfies('0.4.0-rc.1', declared), true);
-  for (const version of ['0.4.0-0', '0.4.0-alpha.3', '0.4.0-rc.0', '0.4.0-rc.1.1', '0.4.0-rc.2', '0.4.0', '0.4.1']) {
+test('all 0.4.0 prereleases and the stable release are admitted', () => {
+  for (const version of ['0.4.0-0', '0.4.0-alpha.3', '0.4.0-beta.1', '0.4.0-rc.1', '0.4.0-rc.2', '0.4.0-rc.99', '0.4.0']) {
+    assert.equal(satisfies(version, declared), true, version);
+  }
+});
+
+test('even the earliest 0.4.1 prerelease is outside the range', () => {
+  for (const version of ['0.4.1-0', '0.4.1-alpha.1', '0.4.1-rc.1', '0.4.1', '0.5.0', '1.0.0']) {
     assert.equal(satisfies(version, declared), false, version);
   }
 });
@@ -89,7 +88,6 @@ test('only the verified 0.4.0-rc.1 is added to the previous interval', () => {
 test('older lines stay out', () => {
   assert.equal(satisfies('0.2.2-rc.4', declared), false);
   assert.equal(satisfies('0.2.0', declared), false);
-  assert.equal(satisfies('1.0.0', declared), false);
 });
 
 console.log('engines tests passed');

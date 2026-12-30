@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-auto-memory",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "description": "主会话自动记忆：默认后台总结，也可在主会话执行；常规检查每三个真实用户轮次最多一次，支持受保护的记忆写入与会话级工作区授权。",
   "type": "module",
   "main": "root-entry.js",
@@ -98,7 +98,7 @@
     "url": "git+https://github.com/flyibeat/dsh-agent-auto-memory.git"
   },
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.4.0-0 || 0.4.0-rc.1"
+    "dsh": ">=0.2.2-rc.5 <=0.4.0"
   },
   "dsh": {
     "client": {
@@ -113,7 +113,7 @@
       "patch": "./cordis.patch.yml"
     },
     "compatibility": {
-      "dsh": ">=0.2.2-rc.5 <0.4.0-0 || 0.4.0-rc.1",
+      "dsh": ">=0.2.2-rc.5 <=0.4.0",
       "node": ">=22.18"
     },
     "profiles": [
