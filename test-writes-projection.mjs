@@ -26,7 +26,7 @@ const def = createWritesDefinition({})
 test('the key is stable and the definition is well formed', () => {
   assert.equal(WRITES_KEY, 'agentAutoMemoryWrites')
   assert.equal(def.key, WRITES_KEY)
-  assert.equal(def.stateVersion, 3, 'invalidate records lacking failure details')
+  assert.equal(def.stateVersion, 4, 'invalidate records lacking per-session input cache statistics')
   assert.equal(typeof def.apply, 'function')
   assert.ok(def.wire && typeof def.wire.view === 'function')
 })
@@ -138,6 +138,19 @@ test('failure details survive projection without passing through queue bodies or
   assert.equal(projected.records[0].failures[0].topic,'later.md')
   assert.equal(projected.records[0].reasonCode,'no-safe-root-blocks')
   assert.doesNotMatch(JSON.stringify(projected),/private-text/)
+})
+
+test('projection exposes only this session’s counters and never forwards the raw usage object', () => {
+  const item = (id, count) => JSON.stringify({ event: 'finished', sessionId: id, outcome: 'unchanged',
+    modelAttempts: [{ provider:'route', model:'m', usage: {inputTokens:20, cacheReadTokens:count, trace:'PRIVATE'} }] })
+  writeAudit([item('different', 800), item(SESSION, 30)])
+  const state = def.apply(def.init(header, 0), { type: 'turn/start', data: {} })
+  const view = def.wire.viewSchema.parse(def.wire.view(writesStateSchema.parse(state)))
+  assert.equal(view[0].cacheSummary.total.readTokens, 30)
+  assert.equal(view[0].cacheSummary.latest.measuredInputTokens, 50)
+  assert.equal(view[0].cacheSummary.models[0].model, 'm')
+  assert.equal(view[0].cache.requests, 1)
+  assert.doesNotMatch(JSON.stringify(state), /PRIVATE|different|800/)
 })
 
 console.log('writes projection tests passed')

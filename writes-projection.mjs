@@ -32,7 +32,15 @@ const actionSchema = z.object({
   root: z.string().optional(),
 })
 
+const cacheTally = z.object({
+  requests: z.number(), measured: z.number(), readTokens: z.number(), measuredInputTokens: z.number(),
+})
+const routeTally = cacheTally.extend({ provider: z.string(), model: z.string() })
+const cacheSummary = z.object({ latest: routeTally, total: cacheTally, models: z.array(routeTally) })
+
 const recordSchema = z.object({
+  cache: cacheTally.optional(),
+  cacheSummary: cacheSummary.optional(),
   at: z.string(),
   turn: z.number().optional(),
   kind: z.string(),
@@ -83,7 +91,7 @@ export function createWritesDefinition(config = {}) {
     ? Math.min(config.maxRecords, 30) : 30
   return {
     key: WRITES_KEY,
-    stateVersion: 3,
+    stateVersion: 4,
     stateSchema: writesStateSchema,
     init: (header) => ({ sessionId: String((header && header.id) || ''), signature: '', records: [] }),
     apply(state, event) {

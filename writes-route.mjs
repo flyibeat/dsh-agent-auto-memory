@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs'
 import { auditEvent, isConfirmedNoNew, isWrittenAction } from './background.mjs'
+import { tokenUsage } from './model-policy.mjs'
 import { reasonFor } from './write-queue.mjs'
 import os from 'node:os'
 import path from 'node:path'
@@ -53,6 +54,61 @@ function isLegacyFixture(row) {
     typeof row.root === 'string' && /(?:^|[\\/])amem-project-[a-z0-9]+$/i.test(row.root)
 }
 
+// Only new inference attempts carry an own `usage` field. A null value means the request was
+// made but the adapter did not supply counters. Legacy audit rows remain readable, not zero hits.
+function usageAttempts(row) {
+  if (row?.event !== 'finished' || !Array.isArray(row.modelAttempts)) return []
+  return row.modelAttempts.filter(a => a && typeof a.provider === 'string' && typeof a.model === 'string' && Object.hasOwn(a, 'usage'))
+}
+
+function tally() {
+  return { requests: 0, measured: 0, readTokens: 0, measuredInputTokens: 0 }
+}
+
+// DSH counts uncached input, cache reads and cache writes separately. Never average percentages.
+function accumulate(total, usage) {
+  total.requests++
+  if (usage?.inputTokens === undefined || usage.cacheReadTokens === undefined) return
+  const input = usage.inputTokens + usage.cacheReadTokens + (usage.cacheWriteTokens ?? 0)
+  if (!input || !Number.isSafeInteger(total.measuredInputTokens + input)) return
+  total.measured++
+  total.readTokens += usage.cacheReadTokens
+  total.measuredInputTokens += input
+}
+
+function checkUsage(row) {
+  const attempts = usageAttempts(row)
+  if (!attempts.length) return undefined
+  const total = tally()
+  for (const a of attempts) accumulate(total, tokenUsage(a.usage))
+  return total
+}
+
+// Summaries are derived, never checkpointed back into the audit. Keep the page cursor and the
+// panel's record limit independent of totals. No second read, no provider payloads in the view.
+function cacheSummary(lines, sessionId) {
+  const total = tally()
+  const routes = new Map()
+  const owner = sessionId === undefined ? undefined : JSON.stringify(sessionId)
+  let latest
+  for (const line of lines) {
+    if (!line.includes('"usage"') || (owner && !line.includes(owner))) continue
+    let row
+    try { row = JSON.parse(line) } catch { continue }
+    if (typeof row?.sessionId !== 'string' || !row.sessionId.trim() || (owner && row.sessionId !== sessionId)) continue
+    for (const { provider, model, usage } of usageAttempts(row)) {
+      const counters = tokenUsage(usage)
+      const key = JSON.stringify([provider, model])
+      if (!routes.has(key)) routes.set(key, { provider, model, ...tally() })
+      latest = { provider, model, ...tally() }
+      accumulate(latest, counters)
+      accumulate(routes.get(key), counters)
+      accumulate(total, counters)
+    }
+  }
+  return latest ? { latest, total, models: [...routes.values()] } : undefined
+}
+
 export function readWritesPage(limit = MAX_RECORDS, before = undefined) {
   const want = Math.max(1, Math.min(Number.isInteger(limit) ? limit : MAX_RECORDS, MAX_RECORDS))
   let text
@@ -64,6 +120,9 @@ export function readWritesPage(limit = MAX_RECORDS, before = undefined) {
   }
   const lines = text.split('\n')
   const cut = Number.isSafeInteger(before) && before > 0 ? Math.min(before, lines.length) : lines.length
+  // The history overview is shown on the first page only, including reports beyond that page.
+  const summary = before === undefined ? cacheSummary(lines) : undefined
+  const overview = summary ? { cacheSummary: summary } : {}
   const out = []
   for (let index = cut - 1; index >= 0; index -= 1) {
     let row
@@ -71,10 +130,10 @@ export function readWritesPage(limit = MAX_RECORDS, before = undefined) {
     if (!row || typeof row.sessionId !== 'string' || !row.sessionId.trim() || isLegacyFixture(row)) continue
     const record = toRecord(row)
     if (record === undefined) continue
-    if (out.length === want) return { records: out, nextBefore: index + 1 }
+    if (out.length === want) return { records: out, nextBefore: index + 1, ...overview }
     out.push({ ...record, sessionId: row.sessionId })
   }
-  return { records: out, nextBefore: null }
+  return { records: out, nextBefore: null, ...overview }
 }
 
 /**
@@ -118,6 +177,7 @@ function toRecord(row) {
   if (row.event !== 'finished') return undefined
   const last = Array.isArray(row.modelAttempts) ? row.modelAttempts.at(-1) : undefined
   const route = last || row.model
+  const cache = checkUsage(row)
   const writes = Array.isArray(row.actions) ? row.actions.filter(isWrittenAction) : []
   const actions = writes.flatMap((action) => isWrittenAction(action.index) ? [action, action.index] : [action])
   const failures = Array.isArray(row.failures) ? row.failures.slice(0,12).map(f=>({
@@ -146,6 +206,7 @@ function toRecord(row) {
     ...(Number.isSafeInteger(row.chunksChecked) && row.chunksChecked > 0 ? { chunksChecked: row.chunksChecked } : {}),
     ...(row.resumed === true ? { resumed: true } : {}),
     ...(Number.isFinite(row.ms) ? { ms: row.ms } : {}),
+    ...(cache ? { cache } : {}),
     ...(route?.model ? { model: String(route.model) } : {}),
     ...(route?.provider ? { provider: String(route.provider) } : {}),
     ...(last?.status === 'error' ? { modelRequestFailed: true } : {}),
@@ -183,6 +244,9 @@ export function readSessionWrites(sessionId, limit = MAX_RECORDS) {
     const record = toRecord(row)
     if (record !== undefined) out.push(record)
   }
+  // Retain the array wire contract shared by the projection and older authenticated routes.
+  const summary = out.length ? cacheSummary(lines, sessionId) : undefined
+  if (summary) out[0].cacheSummary = summary
   return out
 }
 

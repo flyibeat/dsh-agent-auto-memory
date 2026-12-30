@@ -88,10 +88,24 @@ react.useState = () => [{ status:'ready', records:[{ kind:'routine', outcome:'pa
 const partial = JSON.stringify(panel[1]({ sessionId:'partial' }))
 assert.match(partial,/已写入 2 条.*成功.md.*待补写 1 条.*项目.*未写.md.*没有可安全下沉的段落/)
 assert.doesNotMatch(partial,/其余失败/)
+assert.doesNotMatch(partial, /输入缓存命中率/)
+const stats = { requests: 3, measured: 2, readTokens: 9, measuredInputTokens: 100 }
+const modelStats = { ...stats, provider: 'provider', model: 'sample' }
+const overview = { total: stats, latest: { ...modelStats, requests: 1, measured: 0, readTokens: 0, measuredInputTokens: 0 }, models: [modelStats] }
+const statsRows = [{ kind: 'check', outcome: 'unchanged', cacheSummary: overview, cache: { ...stats, readTokens: 0 } }]
+react.useState = () => [{ status:'ready', records:statsRows }, () => {}]
+const info = JSON.stringify(panel[1]({sessionId:'usage'}))
+assert.match(info, /输入缓存命中率.*本会话.*最近请求.*未知.*累计.*9%/)
+assert.match(info, /provider\/sample.*可计算请求 2\/3/)
+assert.match(info, /本次检查.*命中率 0%/)
+assert.doesNotMatch(info, /NaN|Infinity/)
 const history = registered.find(([slot]) => slot.name === 'plugins.detail.section')
 assert.equal(history[0].id, 'agent-auto-memory-writes-history')
 assert.equal(history[1]({ subject: { kind: 'bundle', pkg: { name: 'unrelated-plugin' } } }), null)
 assert.equal(typeof history[1]({ subject: { kind: 'bundle', pkg: { name: 'dsh-agent-auto-memory' } } }).t, 'function')
+const pages = history[1]({ subject: { pkg: { name: spec.id } } })
+react.useState = init => [init === null ? {before:null, attempt:0, records:statsRows, cacheSummary:overview, next:null} : init, () => {}]
+assert.match(JSON.stringify(pages.t(pages.p)), /全部会话.*未知.*累计.*9%/)
 // These exercise the registered component and its real save handlers, not a second UI implementation.
 const checkpointPage = registered.find(([slot]) => slot.name === 'plugins.row.config')
 assert.equal(checkpointPage[0].key, 'dsh-agent-auto-memory#agent-auto-memory-checkpoint')
@@ -171,6 +185,11 @@ const limits = controlsTree.c[1]
 const preview = find(limits, 'input')
 await preview.p.onChange({ target: { checked: true } })
 assert.deepEqual(mutations.at(-1), [[{ op: 'set', path: ['dryRun'], value: true }], 2])
+const idSwitch = limits.c[1].c.find(item => item?.t === 'label' && item.c.includes('使用独立的后台会话 ID'))
+assert.ok(idSwitch)
+assert.equal(find(idSwitch, 'input').p.checked, true)
+await find(idSwitch, 'input').p.onChange({ target: { checked: false } })
+assert.deepEqual(mutations.at(-1), [[{ op: 'set', path: ['stableSessionId'], value: false }], 2])
 assert.match(JSON.stringify(controlsTree), /记忆整理与索引/)
 assert.match(JSON.stringify(controlsTree), /记录与诊断/)
 // Without the Host's pre-switch slot the guide stays at the end, even after optional fields.

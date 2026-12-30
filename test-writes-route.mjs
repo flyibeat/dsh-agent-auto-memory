@@ -105,4 +105,37 @@ assert.ok(fs.readFileSync(audit, 'utf8').includes('amem-project-dummy'), 'do not
 writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?all=1&before=0', }, res)
 assert.equal(body.status, 400)
 
+// Cache summaries cover model attempts, not pages, actions or just the winning model.
+const sample = (sessionId, modelAttempts) => JSON.stringify({ event: 'finished', sessionId, outcome: 'unchanged', modelAttempts })
+const use = (provider, usage) => ({ provider, model: 'shared-name', usage })
+const usageHistory = [
+  sample('one', [{provider:'legacy', model:'pre-upgrade'}]),
+  sample('one', [use('route-a', { inputTokens: 0, cacheReadTokens: 10, unsafe: 'DO NOT COPY' })]),
+  'not JSON',
+  sample('two', [use('route-a', { inputTokens: 50, cacheReadTokens: 50 })]),
+  sample('one', [use('route-a', { inputTokens: 80, cacheReadTokens: 0, cacheWriteTokens: 10 }), use('route-b', null)]),
+  sample('one', [use('route-b', { inputTokens: 5, outputTokens: 10 })]),
+  JSON.stringify({ event:'inline-write',sessionId:'one', path:'topics/test.md', operation:'update', modelAttempts:[use('other', {inputTokens:1,cacheReadTokens:50})] }),
+]
+fs.writeFileSync(audit, usageHistory.join('\n') + '\n')
+const one = readSessionWrites('one', 1)
+assert.equal(one[0].kind, 'inline')
+const stats = one[0].cacheSummary
+assert.deepEqual(stats.total, {requests:4, measured:2, readTokens:10, measuredInputTokens:100})
+assert.equal(stats.models.length, 2)
+assert.deepEqual(stats.models.map(r => [r.provider, r.requests, r.measured]), [['route-a', 2, 2], ['route-b', 2, 0]])
+assert.equal(stats.latest.provider, 'route-b')
+assert.equal(stats.latest.measured, 0, 'missing cache read is unknown, not a zero or a previous success')
+assert.equal(readSessionWrites('two')[0].cacheSummary.total.measuredInputTokens, 100)
+assert.equal(readSessionWrites('one')[2].cache.measured, 1, 'zero hits were explicitly reported')
+assert.equal(readSessionWrites('one').at(-1).cache, undefined)
+writesHandler({ url: '/plugins/dsh-agent-auto-memory/writes?all=1&limit=1' }, res)
+assert.equal(body.written.count, 1)
+assert.deepEqual(body.written.cacheSummary.total, {requests:5, measured:3, readTokens:60, measuredInputTokens:200})
+assert.doesNotMatch(JSON.stringify(body.written), /DO NOT COPY/)
+assert.equal(readWritesPage(1, body.written.nextBefore).cacheSummary, undefined)
+fs.writeFileSync(audit, sample('one',[use('bad', {inputTokens: 0, cacheReadTokens: 0}), use('bad', {inputTokens: 2, cacheReadTokens: -7}), use('bad', {inputTokens: Number.MAX_SAFE_INTEGER,cacheReadTokens:1})]))
+assert.equal(readSessionWrites('one')[0].cacheSummary.total.measured, 0, 'invalid/empty denominators stay unknown')
+assert.equal(readSessionWrites('two').length, 0, 'rotation must not retain stale totals')
+
 console.log('writes route tests passed')

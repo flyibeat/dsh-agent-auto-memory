@@ -38,6 +38,19 @@ class ModelError extends Error {
   }
 }
 
+// Copy counters only, never the provider's raw usage object. Missing cache reads are not zero hits.
+export function tokenUsage(value) {
+  if (!value || typeof value !== 'object') return null
+  const usage = {}
+  for (const field of ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens']) {
+    const count = value[field]
+    if (count === undefined) continue
+    if (!Number.isSafeInteger(count) || count < 0) return null
+    usage[field] = count
+  }
+  return Object.keys(usage).length ? usage : null
+}
+
 async function request(llm, input, attempt, effort, timeoutMs, validate) {
   const controller = new AbortController()
   const { signal } = controller
@@ -61,8 +74,14 @@ async function request(llm, input, attempt, effort, timeoutMs, validate) {
     signal.throwIfAborted()
     if (effort) attempt.reasoningEffort = effort
     const text = []
+    // Model discovery can fail before inference. Only count calls that reach the stream.
+    attempt.usage = null
     for await (const part of llm.stream({ ...input, provider, model, signal, ...(effort ? { reasoningEffort: effort } : {}) })) {
       signal.throwIfAborted()
+      // DSH reports cumulative snapshots. Retain the last, including usage before a failed finish.
+      if (part?.type === 'usage' || (part?.type === 'finish' && !attempt.usage)) {
+        attempt.usage = tokenUsage(part.usage) ?? attempt.usage
+      }
       if (part?.type === 'text-delta') text.push(part.text)
       if (part?.type === 'error') throw new ModelError(failureCode(part.error))
       if (part?.type !== 'finish') continue

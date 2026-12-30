@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Config } from './background-entry.js'
 import { createBackgroundRunner } from './background.mjs'
-import { modelPlan } from './model-policy.mjs'
+import { decide, modelPlan } from './model-policy.mjs'
 import { readSessionWrites } from './writes-route.mjs'
 
 const sessionModel = { provider: 'session', model: 'family/model' }
@@ -68,6 +68,8 @@ test('volatile Host config preserves legacy options and round-trips a complete m
   const defaults = Config({})
   assert.deepEqual(modelPlan(defaults, sessionModel).preferred, sessionModel)
   assert.equal(defaults.fallbackToSession.get(), true)
+  assert.equal(defaults.stableSessionId.get(), true)
+  assert.equal(Config({ stableSessionId: false }).stableSessionId.get(), false)
   const record = { model: fixed, reasoningEffort: 'medium', fallbackToSession: false, lastModel: 'sample' }
   const saved = Config({ ...record, maxEntries: 3 })
   assert.equal(saved.maxEntries.get(), 3)
@@ -85,6 +87,52 @@ test('volatile Host config preserves legacy options and round-trips a complete m
   assert.deepEqual(restart.preferred, fixed)
   assert.equal(restart.effort, 'medium')
   assert.equal(restart.allowFallback, false)
+})
+
+test('usage is one sanitized snapshot per attempt, including the failed route, not per stream event', async t => {
+  const partial = { inputTokens: 120, cacheWriteTokens: 10, cacheReadTokens: 0, outputTokens: 3 }
+  const final = { inputTokens: 10, cacheReadTokens: 90, outputTokens: 20 }
+  const f = setup(t, { model: fixed }, { responses: [
+    async function* () {
+      yield { type: 'usage', usage: { ...partial, trace: 'PRIVATE USAGE' } }
+      throw failed()
+    },
+    async function* () {
+      yield { type: 'usage', usage: { inputTokens: 1, cacheReadTokens: 5 } }
+      yield { type: 'usage', usage: { ...final, extra: 'PRIVATE USAGE' } }
+      yield { type: 'text-delta', text: JSON.stringify(ok) }
+      yield { type: 'finish', reason: { kind: 'stop' }, usage: { inputTokens: 999 } }
+    },
+  ] })
+  const r = await f.run()
+  assert.equal(f.calls.length, 2)
+  assert.equal(f.calls[0].sessionId, f.calls[1].sessionId)
+  assert.deepEqual(r.modelAttempts.map(a => a.usage), [partial, final])
+  assert.doesNotMatch(readFileSync(f.audit, 'utf8'), /PRIVATE USAGE|DO NOT LOG/)
+})
+
+test('invalid usage does not fail an extraction or trigger a second model request', async t => {
+  const f = setup(t, { model: fixed }, { responses: [async function* () {
+    yield { type: 'usage', usage: { inputTokens: -3, cacheReadTokens: 2 } }
+    yield { type: 'text-delta', text: JSON.stringify(ok) }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  }] })
+  const r = await f.run()
+  assert.equal(r.modelAttempts[0].usage, null)
+  assert.equal(r.outcome, 'no-new')
+  assert.equal(f.calls.length, 1)
+})
+
+test('model discovery failures do not count as inference usage', async () => {
+  const report = {}
+  const llm = { async resolveModelInfo() { throw failed() }, async *stream() {
+    yield { type: 'text-delta', text: JSON.stringify(ok) }
+    yield { type: 'finish', reason: { kind: 'stop' }, usage: { inputTokens: 10, cacheReadTokens: 0 } }
+  } }
+  await decide(llm, modelPlan({ model: fixed, reasoningEffort: 'medium' }, sessionModel), {}, JSON.parse, report)
+  assert.equal(report.modelAttempts.length, 2)
+  assert.ok(!Object.hasOwn(report.modelAttempts[0], 'usage'))
+  assert.deepEqual(report.modelAttempts[1].usage, { inputTokens: 10, cacheReadTokens: 0 })
 })
 
 test('no override follows the actual session and does not copy its chat effort', async t => {
@@ -138,6 +186,8 @@ for (const [label, output, expected] of [
     const job = await f.run()
     assert.deepEqual(f.calls.map(r => r.provider), ['preferred', 'session'])
     assert.deepEqual(f.calls[0].messages, f.calls[1].messages)
+  assert.equal(f.calls[0].sessionId, f.calls[1].sessionId)
+  assert.notEqual(f.calls[0].sessionId, 'isolated')
     assert.equal(f.calls[1].reasoningEffort, undefined)
     assert.deepEqual(job.preferredModel, fixed)
     assert.deepEqual(job.model, sessionModel)
@@ -187,6 +237,26 @@ for (const [name, config, current, responses, count] of [
   })
 }
 
+test('a queued check freezes the gateway switch; custom prompt changes wait until the next check', async t => {
+  const stableSessionId = { enabled: true, get() { return this.enabled } }
+  const config = { stableSessionId, maxTranscriptChars: 16 }
+  const old = process.env.DSH_HOME
+  const responses = [async function* () {
+    writeFileSync(template, 'replacement', 'utf8')
+    yield { type: 'text-delta', text: JSON.stringify(ok) }
+  }, ok]
+  const fixture = setup(t, config, { parts: ['a'.repeat(11), 'b'.repeat(11)], responses })
+  assert.notEqual(process.env.DSH_HOME, old)
+  const dir = join(process.env.DSH_HOME, 'skills', 'agent-auto-memory', 'references')
+  mkdirSync(dir, { recursive: true })
+  const template = join(dir, 'background-extract-prompt.md')
+  writeFileSync(template, 'custom instructions', 'utf8')
+  stableSessionId.enabled = false
+  const r = await fixture.run()
+  assert.equal(r.chunksChecked, 2)
+  assert.ok(fixture.calls.every(req => req.system === 'custom instructions' && req.sessionId))
+})
+
 test('a write failure is never a reason to send the material to another model', async t => {
   const f = setup(t, { model: fixed }, { responses: [{ entries: [{ ...good, scope: 'project' }] }] })
   const job = await f.run()
@@ -204,6 +274,8 @@ test('a multi-chunk job has one extra attempt total; subsequent chunks stay on s
   const job = await f.run()
   assert.deepEqual(f.calls.map(call => call.provider), ['preferred', 'preferred', 'session', 'session'])
   assert.deepEqual(job.modelAttempts.map(a => a.chunk), [1, 2, 2, 3])
+  assert.equal(new Set(f.calls.map(call => call.sessionId)).size, 1)
+  assert.equal(new Set(f.calls.map(call => call.system)).size, 1)
   assert.equal(job.chunksChecked, 3)
   assert.equal(job.checkedThrough, f.end.seq)
 })

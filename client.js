@@ -92,6 +92,18 @@ window.__ModuleLoader__.load({
         maxChunksPerCheck: "每次最多检查块数",
         maxTranscriptChars: "每块材料长度上限（UTF-16 单元）",
         modelTimeoutMs: "模型请求超时（毫秒）",
+        stableSessionId: "使用独立的后台会话 ID",
+        sessionIdHint: "同一会话的后台提取复用同一标识。缓存策略由模型接口决定；如网关不兼容，可关闭此项。",
+        cacheTitle: "输入缓存命中率",
+        cacheAll: "全部会话",
+        cacheSession: "本会话",
+        cacheRecent: "最近请求",
+        cacheTotal: "累计",
+        cacheRow: "本次检查",
+        cacheCoverage: "可计算请求",
+        cacheUnknown: "未知",
+        cacheDetail: "按提取模型查看",
+        cacheHelp: "按输入 Token 加权。仅计入有缓存读数且输入量有效的请求；缺失不当作零，分块与回退分别统计。",
         chunksHint: "较小的分块或较多的检查块可能增加请求次数和费用。已排队的任务保留原参数。",
         diagnostics: "记录与诊断",
         auditHistoryLimit: "保留检查标记数（0 仅留最新）",
@@ -161,6 +173,18 @@ window.__ModuleLoader__.load({
         maxChunksPerCheck: "Chunks per check",
         maxTranscriptChars: "Chunk length (UTF-16 units)",
         modelTimeoutMs: "Model timeout (ms)",
+        stableSessionId: "Use a separate background session ID",
+        sessionIdHint: "Background checks reuse one ID per chat. The provider controls caching. Turn this off for incompatible gateways.",
+        cacheTitle: "Input cache hit rate",
+        cacheAll: "All chats",
+        cacheSession: "This chat",
+        cacheRecent: "Last request",
+        cacheTotal: "Total",
+        cacheRow: "This check",
+        cacheCoverage: "Measured requests",
+        cacheUnknown: "Unknown",
+        cacheDetail: "Breakdown by extraction model",
+        cacheHelp: "Weighted by input tokens. Only requests with reported cache reads and a valid input count are measured. Missing is not zero. Chunks and retries count separately.",
         chunksHint: "Smaller or more chunks may increase requests and cost. Queued tasks keep their original options.",
         diagnostics: "Records and diagnostics",
         auditHistoryLimit: "Check markers (0 keeps only the latest)",
@@ -351,6 +375,7 @@ window.__ModuleLoader__.load({
           worker.value.delivery === 'inline' ? legacy('delivery', 'background', 'oldBg') : null,
           worker.value.receipt === 'none' ? legacy('receipt', 'next-turn', 'oldNote') : null,
           worker.toggle('dryRun', false), hint('dryHint'), worker.field('modelTimeoutMs', 90000, 1, 2147483647),
+          worker.toggle('stableSessionId', true), hint('sessionIdHint'),
           worker.field('maxTranscriptChars', 6000, 5), worker.field('maxChunksPerCheck', 4, 1, 8),
           worker.field('maxEntries', 4, 1, 8), hint('chunksHint')) : null,
         !compact && bg.status === 'ready' ? group('maintenance',
@@ -476,6 +501,39 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function cacheRate(stats, t) {
+      const { measured, readTokens, measuredInputTokens } = stats;
+      if (!measured || !Number.isSafeInteger(readTokens) || !(measuredInputTokens > 0) || readTokens < 0 || readTokens > measuredInputTokens) return t('cacheUnknown');
+      const percent = 100 * readTokens / measuredInputTokens;
+      return (percent > 0 && percent < 0.1 ? '<0.1' : percent > 99.9 && percent < 100 ? '>99.9' : String(+percent.toFixed(1))) + '%';
+    }
+
+    function cacheDetail(stats, t) {
+      const rate = cacheRate(stats, t);
+      const tokens = stats.measured ? ' · ' + stats.readTokens.toLocaleString() + ' / ' + stats.measuredInputTokens.toLocaleString() + ' tokens' : '';
+      return rate + tokens + ' · ' + t('cacheCoverage') + ' ' + stats.measured + '/' + stats.requests;
+    }
+
+    function cacheOverview(summary, t, scope) {
+      if (!summary?.latest || !summary.total || !Array.isArray(summary.models)) return null;
+      const latest = summary.latest;
+      return h('details', { style: { minWidth: 0, overflowWrap: 'anywhere', fontSize: '12px' } },
+        h('summary', { style: { cursor: 'pointer', lineHeight: 1.6 } },
+          t('cacheTitle') + ' · ' + t(scope) + ' · ' + t('cacheRecent') + ' ',
+          h('strong', null, cacheRate(latest, t)), ' · ' + t('cacheTotal') + ' ',
+          h('strong', null, cacheRate(summary.total, t))),
+        h('div', { style: { ...column, padding: '6px 0', fontVariantNumeric: 'tabular-nums' } },
+          h('div', null, t('cacheRecent') + ' · ' + modelLabel(latest) + ' · ' + cacheDetail(latest, t)),
+          h('div', null, t('cacheTotal') + ' · ' + cacheDetail(summary.total, t)),
+          h('strong', null, t('cacheDetail')),
+          summary.models.map(item => h('div', { key: routeKey(item) }, modelLabel(item) + ' · ' + cacheDetail(item, t))),
+          h('div', { style: note }, t('cacheHelp'))));
+    }
+
+    function cacheLine(record, t) {
+      return record.cache ? h('div', { style: note }, t('cacheRow') + ' · ' + t('cacheTitle') + ' ' + cacheDetail(record.cache, t)) : null;
+    }
+
     function stampLabel(at) {
       if (typeof at !== "string" || at.length < 16) return "";
       var d = new Date(at);
@@ -596,7 +654,7 @@ window.__ModuleLoader__.load({
       try { return props.useProjection(WRITES_KEY); } catch (e) { return undefined; }
     }
 
-    function WritesSection(props) {
+    function WritesSection(props, t) {
       var sessionId = props.sessionId;
       var projected = projectedRecords(props);
       var box = react.useState({ status: "idle", records: [], error: "" });
@@ -643,9 +701,11 @@ window.__ModuleLoader__.load({
       }
       var shownRows = rows.slice(0, PANEL_LIMIT);
       return h("div", { style: { display: "flex", flexDirection: "column", gap: "6px" } },
+        cacheOverview(rows[0].cacheSummary, t, 'cacheSession'),
         shownRows.map(function (record, index) {
           return h("div", { key: "amem-write-" + index, style: { fontSize: "12px", lineHeight: "1.5" } },
             h("div", { style: { opacity: 0.75 } }, (stampLabel(record.at) || "—") + (record.turn != null ? " · 第 " + record.turn + " 轮" : "")),
+            cacheLine(record, t),
             h("div", { style: record.kind === "check" ? { opacity: 0.75 } : null }, describe(record, false)));
         }),
         rows.length > PANEL_LIMIT
@@ -670,12 +730,12 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function WritesHistory(props) {
+    function WritesHistory(props, t) {
       var subject = props.subject;
-      return subject && subject.pkg && subject.pkg.name === BUNDLE ? h(HistoryPages) : null;
+      return subject && subject.pkg && subject.pkg.name === BUNDLE ? h(HistoryPages, { t }) : null;
     }
 
-    function HistoryPages() {
+    function HistoryPages({ t }) {
       var navigation = react.useState([null]);
       var trail = navigation[0];
       var setTrail = navigation[1];
@@ -698,7 +758,7 @@ window.__ModuleLoader__.load({
             if (stopped) return;
             if (!body || body.scope !== "all" || !Array.isArray(body.records)) throw new Error("返回格式不正确");
             var next = Number.isSafeInteger(body.nextBefore) && body.nextBefore > 0 && (before === null || body.nextBefore < before) ? body.nextBefore : null;
-            setState({ before: before, attempt: attempt, records: body.records, next: next });
+            setState({ before: before, attempt: attempt, records: body.records, next: next, cacheSummary: body.cacheSummary });
           })
           .catch(function (error) {
             if (stopped) return;
@@ -710,6 +770,7 @@ window.__ModuleLoader__.load({
       var rows = result && result.records ? result.records : [];
       return h("section", { style: { display: "flex", flexDirection: "column", gap: "6px", marginTop: "12px" } },
         h("h4", { style: { margin: 0, fontSize: "13px" } }, "记忆写入记录"),
+        cacheOverview(result?.cacheSummary, t, 'cacheAll'),
         h("div", { role: "status", style: { opacity: 0.75, fontSize: "12px" } }, "全部会话 · 第 " + trail.length + " 页" + (!result ? " · 读取中…" : result.error ? "" : " · 本页 " + rows.length + " 条")),
         result && result.error
           ? h("div", { role: "alert", style: { fontSize: "12px" } }, "读取失败：" + result.error + "。请在已登录的本机桌面窗口查看。")
@@ -725,6 +786,7 @@ window.__ModuleLoader__.load({
                         + (record.turn != null ? " · 第 " + record.turn + " 轮" : "")
                         + (record.sessionId ? " · " + String(record.sessionId).slice(0, 20) : "")),
                       record.model ? h('div', { style: note }, '模型：' + modelLabel(record)) : null,
+                      cacheLine(record, t),
                       h("div", { style: { overflowWrap: "anywhere" } }, describe(record, true)));
                   })),
         h("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } },
@@ -831,7 +893,7 @@ window.__ModuleLoader__.load({
               id: PANEL_ID,
               order: 260,
               label: function () { return "记忆写入"; },
-            }, WritesSection);
+            }, function SessionMemory(props) { return WritesSection(props, translate); });
           });
         };
         var panelDispose;
@@ -844,7 +906,7 @@ window.__ModuleLoader__.load({
         // The plugin page carries the full history the panel truncates.
         try {
           var detailDispose = slots.inject(DETAIL_SECTION, function () {
-            return slots.register({ name: DETAIL_SECTION, id: PANEL_ID + "-history" }, WritesHistory);
+            return slots.register({ name: DETAIL_SECTION, id: PANEL_ID + "-history" }, props => WritesHistory(props, translate));
           });
           if (typeof ctx.effect === "function" && typeof detailDispose === "function") {
             ctx.effect(function () { return detailDispose; }, "auto-memory plugin history section");

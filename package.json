@@ -1,6 +1,6 @@
 {
   "name": "dsh-agent-auto-memory",
-  "version": "1.8.2",
+  "version": "1.9.0",
   "description": "主会话自动记忆：默认后台总结，也可在主会话执行；常规检查每三个真实用户轮次最多一次，支持受保护的记忆写入与会话级工作区授权。",
   "type": "module",
   "main": "root-entry.js",

@@ -18,6 +18,7 @@ function fixture(t) {
     fs.rmSync(temp, { recursive: true, force: true })
     for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v }
   })
+  const requests = []
   const inputs = []
   const outputs = []
   function runner(config = {}) {
@@ -26,7 +27,11 @@ function fixture(t) {
       on(event, listener) { if (event === 'session/event') fire = listener },
       logger: { warn() {} },
       llm: { async *stream(req) {
-        const text = req.messages[0].content[0].text.split('\n\n现有主题索引：\n')[0].slice('会话材料：\n'.length)
+        requests.push(req)
+        const payload = req.messages[0].content[0].text
+        const marker = '\n\n会话材料：\n'
+        assert.ok(payload.indexOf('现有主题索引：') >= 0 && payload.indexOf(marker) > payload.indexOf('现有主题索引：'))
+        const text = payload.slice(payload.indexOf(marker) + marker.length)
         inputs.push(text)
         if (outputs.length) {
           const value = outputs.shift()
@@ -68,8 +73,42 @@ function fixture(t) {
     } while (Date.now() < deadline)
     assert.fail('chunked job did not finish')
   }
-  return { inputs, outputs, runner, makeSession, event, user, end, log, finished }
+  return { requests, inputs, outputs, runner, makeSession, event, user, end, log, finished }
 }
+
+test('memory request identity follows only the owning session, not the check, chunk, or runner', async t => {
+  const { requests, runner, makeSession, user, end, finished, log } = fixture(t)
+  const a = makeSession('主会话/A:1'), b = makeSession('主会话/B:2')
+  user(a, 'A'.repeat(38))
+  end(a, runner({ maxTranscriptChars: 18 }), 1); await finished(a, 1)
+  assert.ok(requests.length > 1)
+  const first = requests[0]
+  assert.match(first.sessionId, /^mem-[0-9a-f]{32}$/)
+  assert.notEqual(first.sessionId, a.session.id)
+  assert.equal(first.purpose, 'memory-checkpoint')
+  const resumed = makeSession(a.session.id, a.history)
+  user(resumed, 'new content')
+  end(resumed, runner(), 2); await finished(resumed, 2)
+  assert.ok(requests.every(r => r.sessionId === first.sessionId))
+  assert.ok(requests.every(r => r.system === first.system))
+  for (const r of requests) {
+    for (const key of ['headers', 'prompt_cache_key', 'promptCacheKey', 'cacheRetention', 'conversationId']) assert.ok(!(key in r))
+    assert.equal(r.messages.length, 1)
+    assert.ok(!JSON.stringify([r.system, r.messages]).includes(first.sessionId))
+  }
+  assert.ok(log().some(r => r.event === 'finished' && r.sessionId === a.session.id))
+  assert.ok(!JSON.stringify(log()).includes(first.sessionId))
+  assert.ok(!requests.at(-1).messages[0].content[0].text.includes('AAAAAAAAAA'))
+  user(b, 'other')
+  end(b, runner(), 1); await finished(b, 1)
+  assert.notEqual(requests.at(-1).sessionId, first.sessionId)
+  const prefix = req => req.messages[0].content[0].text.split('\n\n会话材料：\n')[0]
+  assert.equal(prefix(requests.at(-1)), prefix(requests.at(-2)))
+  assert.match(prefix(requests.at(-1)), /输出 JSON.*至多 4 项[\s\S]*现有主题索引/)
+  user(b, 'legacy gateway')
+  end(b, runner({ stableSessionId: false }), 2); await finished(b, 2)
+  assert.ok(!('sessionId' in requests.at(-1)))
+})
 
 test('a >6000-character owned window is covered in order, without sending a truncated surrogate or tool text', async (t) => {
   const { inputs, runner, makeSession, event, user, end, finished, log } = fixture(t)

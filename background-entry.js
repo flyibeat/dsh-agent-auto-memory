@@ -12,6 +12,7 @@ export const Config = z.object({
     .default({ provider: '', model: '' }).volatile().description('记忆提取模型（留空跟随会话）'),
   reasoningEffort: z.string().default('').volatile().description('思考强度（留空使用模型默认值）'),
   fallbackToSession: z.boolean().default(true).volatile().description('指定模型调用失败时回退到会话模型'),
+  stableSessionId: z.boolean().default(true).volatile().description('后台提取使用独立稳定的会话 ID（不兼容时可关闭）'),
   lastModel: z.string().default('').volatile().description('最近使用的记忆提取模型，插件自动维护'),
   autoMaintain: z.boolean().default(true).volatile().description('自动整理记忆与索引'),
   dryRun: z.boolean().default(false).volatile().description('后台只预演，不写入记忆'),
